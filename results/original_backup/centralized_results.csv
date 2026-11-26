@@ -1,0 +1,2 @@
+Model,Accuracy,Precision,Recall,F1_Score,ROC_AUC,Threshold,Best_Epoch,Train_Transactions,Validation_Transactions,Test_Transactions
+Centralized ML,0.8576744186046512,0.7081151832460733,0.2703648175912044,0.3913200723327306,0.7786032930196141,0.5,20,94600,11825,11825

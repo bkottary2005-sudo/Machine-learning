@@ -1,17 +1,23 @@
+
+from pathlib import Path
+
 import torch
 import pandas as pd
 import numpy as np
 import joblib
-import os
 
 from torch.utils.data import TensorDataset, DataLoader
+
 from sklearn.model_selection import train_test_split
 from sklearn.preprocessing import StandardScaler
+from sklearn.impute import SimpleImputer
+
 from sklearn.metrics import (
     accuracy_score,
     precision_score,
     recall_score,
     f1_score,
+    roc_auc_score,
     confusion_matrix,
     classification_report
 )
@@ -20,20 +26,42 @@ from federated_learning.model import AMLModel
 
 
 # ==========================================
-# 1. LOAD DATA
+# 1. PROJECT PATHS
 # ==========================================
 
-bank_a = pd.read_csv("Data/bank_partitions/Bank_A_labeled.csv")
-bank_b = pd.read_csv("Data/bank_partitions/Bank_B_labeled.csv")
-bank_c = pd.read_csv("Data/bank_partitions/Bank_C_labeled.csv")
+BASE_DIR = Path(__file__).resolve().parent.parent
 
-data = pd.concat([bank_a, bank_b, bank_c], ignore_index=True)
+DATA_DIR = BASE_DIR / "Data" / "bank_partitions"
+RESULTS_DIR = BASE_DIR / "results"
+METRICS_DIR = RESULTS_DIR / "metrics"
+MODELS_DIR = RESULTS_DIR / "models"
+
+METRICS_DIR.mkdir(parents=True, exist_ok=True)
+MODELS_DIR.mkdir(parents=True, exist_ok=True)
+
+
+# ==========================================
+# 2. LOAD DATA
+# ==========================================
+
+print("=" * 60)
+print("CENTRALIZED FINANCIAL FRAUD DETECTION")
+print("=" * 60)
+
+bank_a = pd.read_csv(DATA_DIR / "Bank_A_labeled.csv")
+bank_b = pd.read_csv(DATA_DIR / "Bank_B_labeled.csv")
+bank_c = pd.read_csv(DATA_DIR / "Bank_C_labeled.csv")
+
+data = pd.concat(
+    [bank_a, bank_b, bank_c],
+    ignore_index=True
+)
 
 print("Dataset loaded:", data.shape)
 
 
 # ==========================================
-# 2. FEATURES AND LABELS
+# 3. FEATURES AND LABELS
 # ==========================================
 
 feature_columns = [
@@ -48,56 +76,93 @@ feature_columns = [
     "receiver_total_amount"
 ]
 
-X = data[feature_columns].fillna(0).values
-y = data["isFraud"].values
+X = data[feature_columns].replace(
+    [np.inf, -np.inf],
+    np.nan
+)
+
+y = data["isFraud"].to_numpy()
 
 
 # ==========================================
-# 3. TRAIN-TEST SPLIT
+# 4. TRAIN / VALIDATION / TEST SPLIT
 # ==========================================
 
-X_train, X_test, y_train, y_test = train_test_split(
+X_train, X_temp, y_train, y_temp = train_test_split(
     X,
     y,
-    test_size=0.2,
+    test_size=0.20,
     random_state=42,
     stratify=y
 )
 
-print("Train size:", len(X_train))
-print("Test size:", len(X_test))
+X_val, X_test, y_val, y_test = train_test_split(
+    X_temp,
+    y_temp,
+    test_size=0.50,
+    random_state=42,
+    stratify=y_temp
+)
+
+print("\nTraining transactions:", len(X_train))
+print("Validation transactions:", len(X_val))
+print("Testing transactions:", len(X_test))
 
 
 # ==========================================
-# 4. SCALING
+# 5. TRAIN-ONLY IMPUTATION
+# ==========================================
+
+imputer = SimpleImputer(strategy="median")
+
+X_train = imputer.fit_transform(X_train)
+X_val = imputer.transform(X_val)
+X_test = imputer.transform(X_test)
+
+
+# ==========================================
+# 6. TRAIN-ONLY SCALING
 # ==========================================
 
 scaler = StandardScaler()
 
 X_train = scaler.fit_transform(X_train)
+X_val = scaler.transform(X_val)
 X_test = scaler.transform(X_test)
 
 
 # ==========================================
-# 5. TENSOR CONVERSION
+# 7. TENSOR CONVERSION
 # ==========================================
 
-X_train_tensor = torch.tensor(X_train, dtype=torch.float32)
-X_test_tensor = torch.tensor(X_test, dtype=torch.float32)
+X_train_tensor = torch.tensor(
+    X_train,
+    dtype=torch.float32
+)
+
+X_val_tensor = torch.tensor(
+    X_val,
+    dtype=torch.float32
+)
+
+X_test_tensor = torch.tensor(
+    X_test,
+    dtype=torch.float32
+)
 
 y_train_tensor = torch.tensor(
     y_train.reshape(-1, 1),
     dtype=torch.float32
 )
 
-y_test_tensor = torch.tensor(
-    y_test.reshape(-1, 1),
+y_val_tensor = torch.tensor(
+    y_val.reshape(-1, 1),
     dtype=torch.float32
 )
 
 
 # ==========================================
-# 6. MINI-BATCH DATA LOADER
+# 8. DATA LOADER
 # ==========================================
 
 train_dataset = TensorDataset(
@@ -113,8 +178,10 @@ train_loader = DataLoader(
 
 
 # ==========================================
-# 7. MODEL
+# 9. MODEL INITIALIZATION
 # ==========================================
+
+torch.manual_seed(42)
 
 model = AMLModel(input_size=9)
 
@@ -125,22 +192,30 @@ optimizer = torch.optim.Adam(
     lr=0.00005
 )
 
-
-# ==========================================
-# 8. TRAINING
-# ==========================================
-
 epochs = 20
+patience = 5
+
+best_val_loss = float("inf")
+best_epoch = 0
+epochs_without_improvement = 0
 
 training_losses = []
+validation_losses = []
 
-print("\nStarting improved centralized training...\n")
+best_model_path = MODELS_DIR / "centralized_model.pth"
+
+
+# ==========================================
+# 10. TRAINING
+# ==========================================
+
+print("\nStarting centralized training...\n")
 
 for epoch in range(epochs):
 
     model.train()
 
-    total_loss = 0
+    total_train_loss = 0
 
     for batch_X, batch_y in train_loader:
 
@@ -154,29 +229,86 @@ for epoch in range(epochs):
 
         optimizer.step()
 
-        total_loss += loss.item()
+        total_train_loss += loss.item()
 
-    average_loss = total_loss / len(train_loader)
+    avg_train_loss = total_train_loss / len(train_loader)
 
-    training_losses.append(average_loss)
+    training_losses.append(avg_train_loss)
+
+    # Validation
+    model.eval()
+
+    with torch.no_grad():
+
+        val_outputs = model(X_val_tensor)
+
+        val_loss = criterion(
+            val_outputs,
+            y_val_tensor
+        ).item()
+
+    validation_losses.append(val_loss)
 
     print(
         f"Epoch {epoch + 1}/{epochs} | "
-        f"Training Loss: {average_loss:.4f}"
+        f"Training Loss: {avg_train_loss:.4f} | "
+        f"Validation Loss: {val_loss:.4f}"
     )
 
+    # Save best model
+    if val_loss < best_val_loss:
+
+        best_val_loss = val_loss
+        best_epoch = epoch + 1
+
+        torch.save(
+            model.state_dict(),
+            best_model_path
+        )
+
+        epochs_without_improvement = 0
+
+    else:
+
+        epochs_without_improvement += 1
+
+    if epochs_without_improvement >= patience:
+
+        print("\nEarly stopping triggered.")
+        break
+
 
 # ==========================================
-# 9. EVALUATION
+# 11. LOAD BEST MODEL
 # ==========================================
+
+model.load_state_dict(
+    torch.load(
+        best_model_path,
+        map_location="cpu"
+    )
+)
 
 model.eval()
 
+print("\nBest epoch:", best_epoch)
+
+
+# ==========================================
+# 12. TEST EVALUATION
+# ==========================================
+
 with torch.no_grad():
 
-    probabilities = model(X_test_tensor).numpy().flatten()
+    probabilities = (
+        model(X_test_tensor)
+        .numpy()
+        .flatten()
+    )
 
-predictions = (probabilities >= 0.5).astype(int)
+predictions = (
+    probabilities >= 0.5
+).astype(int)
 
 
 accuracy = accuracy_score(y_test, predictions)
@@ -199,82 +331,127 @@ f1 = f1_score(
     zero_division=0
 )
 
-print("\n==========================================")
-print("CENTRALIZED MODEL RESULTS")
-print("==========================================")
+roc_auc = roc_auc_score(
+    y_test,
+    probabilities
+)
+
+cm = confusion_matrix(
+    y_test,
+    predictions
+)
+
+
+# ==========================================
+# 13. DISPLAY RESULTS
+# ==========================================
+
+print("\n" + "=" * 60)
+print("CENTRALIZED ML TEST RESULTS")
+print("=" * 60)
 
 print(f"Accuracy:  {accuracy:.4f}")
 print(f"Precision: {precision:.4f}")
 print(f"Recall:    {recall:.4f}")
 print(f"F1 Score:  {f1:.4f}")
+print(f"ROC-AUC:   {roc_auc:.4f}")
 
 print("\nConfusion Matrix:")
-print(confusion_matrix(y_test, predictions))
+print(cm)
 
 print("\nClassification Report:")
-print(classification_report(y_test, predictions, zero_division=0))
+
+print(
+    classification_report(
+        y_test,
+        predictions,
+        zero_division=0
+    )
+)
 
 
 # ==========================================
-# 10. SAVE MODEL AND SCALER
+# 14. SAVE METRICS
 # ==========================================
 
-os.makedirs("results/models", exist_ok=True)
+metrics = pd.DataFrame([{
+    "Model": "Centralized ML",
+    "Accuracy": accuracy,
+    "Precision": precision,
+    "Recall": recall,
+    "F1_Score": f1,
+    "ROC_AUC": roc_auc,
+    "Threshold": 0.5,
+    "Best_Epoch": best_epoch,
+    "Train_Transactions": len(X_train),
+    "Validation_Transactions": len(X_val),
+    "Test_Transactions": len(X_test)
+}])
 
-torch.save(
-    model.state_dict(),
-    "results/models/centralized_model.pth"
+metrics.to_csv(
+    RESULTS_DIR / "centralized_results.csv",
+    index=False
+)
+
+
+# ==========================================
+# 15. SAVE PREDICTIONS
+# ==========================================
+
+prediction_df = pd.DataFrame({
+    "Actual": y_test,
+    "Predicted": predictions,
+    "Fraud_Probability": probabilities
+})
+
+prediction_df.to_csv(
+    METRICS_DIR / "centralized_predictions.csv",
+    index=False
+)
+
+
+# ==========================================
+# 16. SAVE PREPROCESSING OBJECTS
+# ==========================================
+
+joblib.dump(
+    imputer,
+    MODELS_DIR / "centralized_imputer.pkl"
 )
 
 joblib.dump(
     scaler,
-    "results/models/centralized_scaler.pkl"
-)
-
-print("\nModel saved successfully!")
-print("Scaler saved successfully!")
-
-
-# ==========================================
-# 11. SAVE RESULTS
-# ==========================================
-
-results = pd.DataFrame({
-    "model": ["Centralized"],
-    "accuracy": [accuracy],
-    "precision": [precision],
-    "recall": [recall],
-    "f1_score": [f1]
-})
-
-results.to_csv(
-    "results/centralized_results.csv",
-    index=False
+    MODELS_DIR / "centralized_scaler.pkl"
 )
 
 
-# Save training losses
+# ==========================================
+# 17. SAVE TRAINING HISTORY
+# ==========================================
+
 loss_results = pd.DataFrame({
-    "epoch": range(1, epochs + 1),
-    "training_loss": training_losses
+    "Epoch": range(1, len(training_losses) + 1),
+    "Training_Loss": training_losses,
+    "Validation_Loss": validation_losses
 })
 
 loss_results.to_csv(
-    "results/centralized_training_losses.csv",
+    RESULTS_DIR / "centralized_training_losses.csv",
     index=False
 )
 
 
 # ==========================================
-# 12. COMPLETION
+# 18. COMPLETION
 # ==========================================
 
-print("\n==========================================")
-print("TRAINING COMPLETED!")
-print("==========================================")
+print("\nSaved files:")
 
-print("Saved files:")
-print("- results/models/centralized_model.pth")
-print("- results/models/centralized_scaler.pkl")
 print("- results/centralized_results.csv")
 print("- results/centralized_training_losses.csv")
+print("- results/metrics/centralized_predictions.csv")
+print("- results/models/centralized_model.pth")
+print("- results/models/centralized_imputer.pkl")
+print("- results/models/centralized_scaler.pkl")
+
+print("\nCENTRALIZED TRAINING COMPLETED SUCCESSFULLY!")

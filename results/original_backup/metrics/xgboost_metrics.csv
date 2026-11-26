@@ -1,0 +1,2 @@
+Model,Accuracy,Precision,Recall,F1_Score,ROC_AUC,Threshold,Train_Transactions,Validation_Transactions,Test_Transactions,Best_Iteration
+XGBoost,0.9228752642706131,0.9865951742627346,0.5517241379310345,0.7076923076923077,0.8794988957068697,0.5,94600,11825,11825,399
