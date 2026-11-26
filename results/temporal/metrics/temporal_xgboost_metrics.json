@@ -1,0 +1,37 @@
+{
+    "accuracy": 0.9126273541216425,
+    "precision": 0.6613545816733067,
+    "recall": 0.61557478368356,
+    "f1": 0.6376440460947503,
+    "roc_auc": 0.8850240753770915,
+    "pr_auc": 0.7200999793246106,
+    "threshold": 0.6800000000000002,
+    "confusion_matrix": [
+        [
+            5414,
+            255
+        ],
+        [
+            311,
+            498
+        ]
+    ],
+    "test_samples": 6478,
+    "test_fraud_samples": 809,
+    "test_legitimate_samples": 5669,
+    "best_iteration": 699,
+    "feature_columns": [
+        "value",
+        "amount_log",
+        "amount_deviation",
+        "time_step",
+        "is_self_transaction",
+        "sender_transaction_count",
+        "receiver_transaction_count",
+        "sender_total_amount",
+        "receiver_total_amount",
+        "sender_avg_amount",
+        "receiver_avg_amount"
+    ],
+    "target_column": "temporal_isFraud"
+}

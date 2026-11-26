@@ -1,0 +1,12 @@
+feature,importance
+sender_transaction_count,0.20027788
+amount_log,0.18047273
+value,0.16521148
+receiver_transaction_count,0.10945255
+sender_avg_amount,0.090538755
+receiver_total_amount,0.07254397
+amount_deviation,0.05247954
+sender_total_amount,0.051434517
+receiver_avg_amount,0.039299756
+time_step,0.038288806
+is_self_transaction,0.0

@@ -1,0 +1,105 @@
+{
+    "experiment": "Causal chronological transaction-level GraphSAGE",
+    "seed": 42,
+    "window_size_time_steps": 7,
+    "best_epoch": 39,
+    "best_validation_loss": 0.2595483139858839,
+    "selected_threshold_from_validation": 0.95,
+    "validation": {
+        "accuracy": 0.9944611976121608,
+        "precision": 0.9979770734996628,
+        "recall": 0.9444798978940651,
+        "f1_score": 0.9704918032786886,
+        "roc_auc": 0.9937353450261042,
+        "pr_auc": 0.9812656569607351,
+        "threshold": 0.95,
+        "confusion_matrix": [
+            [
+                14679,
+                3
+            ],
+            [
+                87,
+                1480
+            ]
+        ],
+        "tn": 14679,
+        "fp": 3,
+        "fn": 87,
+        "tp": 1480,
+        "rows": 16249,
+        "positive_rows": 1567,
+        "negative_rows": 14682
+    },
+    "test": {
+        "accuracy": 0.9910466193269528,
+        "precision": 0.99867197875166,
+        "recall": 0.9295426452410384,
+        "f1_score": 0.9628681177976952,
+        "roc_auc": 0.9892538977079386,
+        "pr_auc": 0.9785636168958223,
+        "threshold": 0.95,
+        "confusion_matrix": [
+            [
+                5668,
+                1
+            ],
+            [
+                57,
+                752
+            ]
+        ],
+        "tn": 5668,
+        "fp": 1,
+        "fn": 57,
+        "tp": 752,
+        "rows": 6478,
+        "positive_rows": 809,
+        "negative_rows": 5669
+    },
+    "protocol": {
+        "graph_edges": "Only transactions with time strictly earlier than each window start",
+        "node_features": [
+            "in_degree",
+            "out_degree",
+            "total_degree",
+            "unique_in_neighbors",
+            "unique_out_neighbors",
+            "unique_neighbors",
+            "total_incoming_amount",
+            "total_outgoing_amount",
+            "avg_incoming_amount",
+            "avg_outgoing_amount"
+        ],
+        "transaction_features": [
+            "value",
+            "amount_log",
+            "amount_deviation",
+            "time_step",
+            "is_self_transaction",
+            "sender_transaction_count",
+            "receiver_transaction_count",
+            "sender_total_amount",
+            "receiver_total_amount",
+            "sender_avg_amount",
+            "receiver_avg_amount"
+        ],
+        "fraud_labels_used_as_input": false,
+        "unknown_timing_rows": "Excluded from supervised train/validation/test",
+        "split_time_ranges": {
+            "train": [
+                1,
+                104
+            ],
+            "validation": [
+                105,
+                126
+            ],
+            "test": [
+                127,
+                149
+            ]
+        },
+        "label_caveat": "Temporal transaction target is a provisional account-status-derived proxy. The meaning of fraudStep=-1 remains unresolved."
+    }
+}

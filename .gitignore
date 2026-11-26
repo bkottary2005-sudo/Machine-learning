@@ -1,14 +1,28 @@
+# Python environment and cache
 venv/
 __pycache__/
 *.pyc
+.ipynb_checkpoints/
+
+# Sensitive datasets
 Data/raw/
 Data/processed/
 data/
+Data/temporal/
+
+# Ignore trained models by default
 *.pth
 *.pt
 *.pkl
 *.joblib
-.ipynb_checkpoints/
+
+# Allow temporal experiment models
+!results/temporal/models/*.pth
+!results/temporal/models/*.pt
+!results/temporal/models/*.pkl
+!results/temporal/models/*.joblib
+
+# Editor and system files
 .vscode/
 *.log
 .DS_Store
