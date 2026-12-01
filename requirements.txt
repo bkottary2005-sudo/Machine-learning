@@ -1,0 +1,15 @@
+# Core dashboard API and ML pipeline. Versions match the project environment
+# used to validate the existing model/scaler artifacts.
+fastapi==0.165.0
+uvicorn==0.54.0
+python-multipart>=0.0.20,<1.0
+pydantic==2.14.4
+numpy==2.5.5
+pandas==3.1.1
+scikit-learn==1.9.1
+joblib==1.6.0
+torch==2.15.0
+torch-geometric==2.8.1
+xgboost==3.4.1
+networkx==3.7
+matplotlib==3.11.2
