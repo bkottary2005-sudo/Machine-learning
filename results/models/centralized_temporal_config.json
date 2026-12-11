@@ -1,0 +1,19 @@
+{
+  "model": "Centralized Temporal",
+  "feature_columns": [
+    "value",
+    "time",
+    "amount_log",
+    "amount_deviation",
+    "sender_transaction_count",
+    "receiver_transaction_count",
+    "sender_total_amount",
+    "receiver_total_amount"
+  ],
+  "threshold": 0.2504882514476776,
+  "threshold_selection_method": "maximum validation F1; highest threshold on ties",
+  "threshold_validation_periods": {
+    "start": 105,
+    "end": 119
+  }
+}

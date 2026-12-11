@@ -1,0 +1,2 @@
+Model,Evaluation,Threshold,Test_Accounts,Accuracy,Precision,Recall,F1_Score,ROC_AUC,Average_Precision,True_Negatives,False_Positives,False_Negatives,True_Positives
+Optimized Federated GraphSAGE V2,Client-local test subgraphs,0.7300000000000002,2996,0.9449265687583445,0.40350877192982454,0.32167832167832167,0.35797665369649806,0.7695543152956403,0.31449679796220803,2785,68,97,46

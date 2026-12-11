@@ -1,0 +1,5 @@
+# Optional dependencies for the Flower, differential-privacy, and Spark scripts.
+# PySpark also requires a compatible Java runtime.
+flwr>=1.13,<2.0
+opacus>=1.4,<2.0
+pyspark>=3.5,<5.0

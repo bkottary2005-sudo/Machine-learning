@@ -1,0 +1,29 @@
+{
+    "model": "LightGBM Hybrid Stacking",
+    "base_models": [
+        "Centralized Temporal V3",
+        "Optimized XGBoost",
+        "Federated GraphSAGE V2"
+    ],
+    "hybrid_features": [
+        "centralized_probability",
+        "xgboost_probability",
+        "sender_graph_risk",
+        "receiver_graph_risk",
+        "sender_graph_available",
+        "receiver_graph_available",
+        "max_graph_risk",
+        "mean_graph_risk",
+        "graph_risk_difference"
+    ],
+    "threshold": 0.6278639616077399,
+    "meta_training_end_period": 114,
+    "meta_validation_start_period": 115,
+    "meta_validation_end_period": 119,
+    "test_start_period": 120,
+    "test_end_period": 149,
+    "graph_risk_policy": "Validation account predictions used for meta-training and meta-validation; test account predictions reserved for final testing.",
+    "missing_graph_risk": "NaN values retained for native LightGBM handling; availability indicators included.",
+    "label_definition": "Proxy transaction labels derived from sender and receiver account labels.",
+    "evaluation_limitation": "Test partition has been inspected in previous experiments and is not an untouched final holdout."
+}

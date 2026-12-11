@@ -1,0 +1,29 @@
+{
+    "model": "LightGBM Hybrid Stacking",
+    "base_models": [
+        "Centralized Temporal V3",
+        "Optimized XGBoost",
+        "Federated GraphSAGE V2"
+    ],
+    "hybrid_features": [
+        "centralized_probability",
+        "xgboost_probability",
+        "sender_graph_risk",
+        "receiver_graph_risk",
+        "sender_graph_available",
+        "receiver_graph_available",
+        "max_graph_risk",
+        "mean_graph_risk",
+        "graph_risk_difference"
+    ],
+    "threshold": 0.6070315985189861,
+    "meta_training_end_period": 114,
+    "meta_validation_periods": [
+        115,
+        119
+    ],
+    "test_start_period": 120,
+    "test_end_period": 149,
+    "graph_risk_policy": "Only GraphSAGE validation/test-mask account predictions are used.",
+    "label_definition": "Proxy transaction label derived from sender/receiver account labels."
+}

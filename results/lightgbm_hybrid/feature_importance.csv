@@ -1,0 +1,10 @@
+feature,importance
+xgboost_probability,1546
+centralized_probability,1468
+receiver_graph_risk,953
+max_graph_risk,852
+mean_graph_risk,486
+sender_graph_risk,237
+graph_risk_difference,58
+sender_graph_available,0
+receiver_graph_available,0

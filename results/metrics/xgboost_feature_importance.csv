@@ -1,0 +1,10 @@
+feature,importance
+receiver_transaction_count,0.2416447
+sender_transaction_count,0.21288672
+receiver_total_amount,0.10744629
+amount_deviation,0.099592224
+value,0.09665147
+sender_total_amount,0.09165137
+amount_log,0.08626324
+time_step,0.033344064
+time,0.030519916

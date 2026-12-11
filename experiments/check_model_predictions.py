@@ -1,90 +1,137 @@
+
 import torch
 import pandas as pd
+import joblib
+import numpy as np
 
-from sklearn.model_selection import train_test_split
-from sklearn.preprocessing import StandardScaler
 from sklearn.metrics import confusion_matrix, classification_report
 
 from federated_learning.model import AMLModel
 
 
-# Load datasets
-bank_a = pd.read_csv("Data/bank_partitions/Bank_A_labeled.csv")
-bank_b = pd.read_csv("Data/bank_partitions/Bank_B_labeled.csv")
-bank_c = pd.read_csv("Data/bank_partitions/Bank_C_labeled.csv")
+# ==========================================
+# CONFIGURATION
+# ==========================================
 
-data = pd.concat([bank_a, bank_b, bank_c], ignore_index=True)
+DATA_PATH = "Data/processed/transactions_features.csv"
+
+MODEL_PATH = "results/models/centralized_temporal_model.pth"
+
+SCALER_PATH = "results/models/centralized_temporal_scaler.pkl"
+
+CONFIG_PATH = "results/models/centralized_temporal_config.json"
 
 
-# Features
-feature_columns = [
-    "value",
-    "time",
-    "amount_log",
-    "amount_deviation",
-    "time_step",
-    "sender_transaction_count",
-    "receiver_transaction_count",
-    "sender_total_amount",
-    "receiver_total_amount"
-]
+# ==========================================
+# LOAD CONFIGURATION
+# ==========================================
 
-X = data[feature_columns].fillna(0).values
+import json
+
+with open(CONFIG_PATH, "r") as f:
+    config = json.load(f)
+
+FEATURE_COLUMNS = config["feature_columns"]
+THRESHOLD = float(config["threshold"])
+
+
+# ==========================================
+# LOAD DATASET
+# ==========================================
+
+data = pd.read_csv(DATA_PATH)
+
+print("\nDataset shape:", data.shape)
+
+X = data[FEATURE_COLUMNS].fillna(0).values
 y = data["isFraud"].values
 
 
-# Split data
-X_train, X_test, y_train, y_test = train_test_split(
-    X,
-    y,
-    test_size=0.2,
-    random_state=42,
-    stratify=y
+# ==========================================
+# LOAD SAVED SCALER
+# ==========================================
+
+scaler = joblib.load(SCALER_PATH)
+
+X_scaled = scaler.transform(X)
+
+
+# ==========================================
+# CONVERT TO TENSOR
+# ==========================================
+
+X_tensor = torch.tensor(
+    X_scaled,
+    dtype=torch.float32
 )
 
 
-# Scaling
-scaler = StandardScaler()
+# ==========================================
+# LOAD TEMPORAL MODEL
+# ==========================================
 
-X_train = scaler.fit_transform(X_train)
-X_test = scaler.transform(X_test)
+model = AMLModel(input_size=len(FEATURE_COLUMNS))
 
-
-# Convert to tensors
-X_test = torch.tensor(X_test, dtype=torch.float32)
-
-
-# Load model
-model = AMLModel(input_size=9)
-
-model.load_state_dict(
-    torch.load(
-        "results/models/centralized_model.pth",
-        map_location="cpu"
-    )
+state = torch.load(
+    MODEL_PATH,
+    map_location="cpu"
 )
 
+model.load_state_dict(state)
 model.eval()
 
 
-# Predictions
+# ==========================================
+# PREDICTIONS
+# ==========================================
+
 with torch.no_grad():
-    probabilities = model(X_test).numpy().flatten()
+    probabilities = (
+        model(X_tensor)
+        .reshape(-1)
+        .cpu()
+        .numpy()
+    )
 
-predictions = (probabilities >= 0.5).astype(int)
+predictions = (probabilities >= THRESHOLD).astype(int)
 
 
-# Results
+# ==========================================
+# RESULTS
+# ==========================================
+
+print("\n===================================")
+print("CENTRALIZED TEMPORAL MODEL RESULTS")
+print("===================================")
+
+print("\nThreshold:", THRESHOLD)
+
 print("\nPrediction Distribution:")
-print(pd.Series(predictions).value_counts())
+print(
+    pd.Series(predictions)
+    .value_counts()
+    .rename(index={0: "Legitimate", 1: "Fraud"})
+)
 
 print("\nConfusion Matrix:")
-print(confusion_matrix(y_test, predictions))
+print(confusion_matrix(y, predictions))
 
 print("\nClassification Report:")
-print(classification_report(y_test, predictions, zero_division=0))
+print(
+    classification_report(
+        y,
+        predictions,
+        target_names=["Legitimate", "Fraud"],
+        zero_division=0
+    )
+)
 
 print("\nProbability Statistics:")
 print("Minimum:", probabilities.min())
 print("Maximum:", probabilities.max())
 print("Mean:", probabilities.mean())
+print("Standard deviation:", probabilities.std())
+
+print("\n===================================")
+print("VERIFICATION COMPLETED")
+print("===================================")

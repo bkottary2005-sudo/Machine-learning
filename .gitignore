@@ -1,15 +1,6 @@
-venv/
+﻿venv/
 __pycache__/
 *.pyc
-Data/raw/
-Data/processed/
-data/
-*.pth
-*.pt
-*.pkl
-*.joblib
+.env
 .ipynb_checkpoints/
-.vscode/
-*.log
 .DS_Store
-Thumbs.db

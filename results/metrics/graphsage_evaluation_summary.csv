@@ -1,2 +1,2 @@
-Model,Accuracy,Precision,Recall,F1_Score,ROC_AUC,Test_Nodes,Fraud_Nodes,Legitimate_Nodes,Threshold
-GraphSAGE,0.9132465799132465,0.32326283987915405,0.7482517482517482,0.45147679324894513,0.9036219561797698,2997,143,2854,0.5
+model,historical_cutoff,total_accounts,historical_edges,train_accounts,validation_accounts,test_accounts,input_features,best_epoch,best_validation_loss,threshold,accuracy,precision,recall,f1_score,roc_auc,average_precision,true_negatives,false_positives,false_negatives,true_positives
+Historical GraphSAGE,104,19969,93544,13978,2995,2996,10,67,0.8561606407165527,0.5,0.8604806408544726,0.1853546910755149,0.5664335664335665,0.2793103448275862,0.7894793604572784,0.5180429542246127,2497,356,62,81

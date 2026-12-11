@@ -1,0 +1,2 @@
+Model,Train_End_Period,Validation_End_Period,Test_Start_Period,Test_End_Period,Best_Iteration,Accuracy,Precision,Recall,F1_Score,PR_AUC_AP,ROC_AUC,Threshold,Train_Rows,Validation_Rows,Test_Rows,True_Negatives,False_Positives,False_Negatives,True_Positives,Scale_Pos_Weight
+XGBoost,104,119,120,149,487,0.7595349246895093,0.43890208498284505,0.733568592853992,0.5492073976221928,0.6969671526017649,0.8233901975350766,0.5,93544,13353,11353,6960,2126,604,1663,5.138057742782152

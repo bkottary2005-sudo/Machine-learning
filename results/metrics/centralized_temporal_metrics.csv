@@ -1,0 +1,2 @@
+model,train_end_period,validation_end_period,test_start_period,test_end_period,best_epoch,best_validation_loss,test_samples,accuracy,precision,recall,f1_score,roc_auc,average_precision
+Centralized,104,119,120,149,50,0.36898645758628845,11353,0.84277283537391,0.6931089743589743,0.3815615350683723,0.492176386913229,0.7995239043551978,0.6133445852301332

@@ -1,0 +1,2 @@
+model,train_end_period,validation_start_period,validation_end_period,test_start_period,test_end_period,test_samples,threshold,threshold_selection_method,accuracy,precision,recall,f1_score,roc_auc,average_precision
+Centralized Temporal,104,105,119,120,149,11353,0.2504882514476776,maximum validation F1; highest threshold on ties,0.8227781203206201,0.5528387898881061,0.58844287604764,0.5700854700854701,0.7995239043551978,0.6133445852301332

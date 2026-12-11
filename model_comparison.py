@@ -1,171 +1,200 @@
+
 import pandas as pd
 import matplotlib.pyplot as plt
-import os
+from pathlib import Path
+import numpy as np
+
+# ==========================================
+# 1. PROJECT PATHS
+# ==========================================
+
+ROOT = Path(__file__).resolve().parent
+
+METRICS_DIR = ROOT / "results" / "metrics"
+OUTPUT_DIR = ROOT / "results" / "model_comparison"
+PLOT_DIR = ROOT / "results" / "plots"
+
+OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
+PLOT_DIR.mkdir(parents=True, exist_ok=True)
 
 
 # ==========================================
-# 1. CREATE RESULTS DATA
+# 2. LOAD METRICS DYNAMICALLY
 # ==========================================
 
-models = {
-    "Model": [
-        "Centralized ML",
-        "GraphSAGE"
-    ],
+def load_metrics(filename, model_name, prediction_level):
 
-    "Accuracy": [
-        0.8559,
-        0.9132
-    ],
+    path = METRICS_DIR / filename
 
-    "Precision": [
-        0.7158,
-        0.3233
-    ],
+    if not path.exists():
+        print(f"Skipping {model_name}: {filename} not found.")
+        return None
 
-    "Recall": [
-        0.2461,
-        0.7483
-    ],
+    data = pd.read_csv(path)
 
-    "F1_Score": [
-        0.3663,
-        0.4515
-    ]
-}
+    if data.empty:
+        print(f"Skipping {model_name}: metrics file is empty.")
+        return None
 
-df = pd.DataFrame(models)
+    row = data.iloc[0]
+
+    def get_metric(*names):
+        for name in names:
+            if name in data.columns and pd.notna(row[name]):
+                return row[name]
+        return np.nan
+
+    return {
+        "Model": model_name,
+        "Prediction_Level": prediction_level,
+        "Accuracy": get_metric("accuracy", "Accuracy"),
+        "Precision": get_metric("precision", "Precision"),
+        "Recall": get_metric("recall", "Recall"),
+        "F1_Score": get_metric("f1_score", "F1_Score"),
+        "ROC_AUC": get_metric("roc_auc", "ROC_AUC"),
+        "PR_AUC": get_metric(
+            "average_precision",
+            "PR_AUC_AP",
+            "pr_auc"
+        ),
+        "Test_Samples": get_metric(
+            "test_samples",
+            "Test_Rows",
+            "test_accounts"
+        )
+    }
 
 
 # ==========================================
-# 2. DISPLAY COMPARISON
+# 3. MODEL CONFIGURATION
 # ==========================================
 
-print("=" * 70)
-print("CENTRALIZED ML VS GRAPHSAGE COMPARISON")
-print("=" * 70)
+model_files = [
+    (
+        "centralized_temporal_metrics.csv",
+        "Centralized Temporal",
+        "Transaction"
+    ),
+    (
+        "xgboost_temporal_metrics.csv",
+        "XGBoost Temporal",
+        "Transaction"
+    ),
+    (
+        "federated_graphsage_metrics.csv",
+        "Federated GraphSAGE",
+        "Account"
+    )
+]
+
+results = []
+
+for filename, model_name, level in model_files:
+
+    result = load_metrics(filename, model_name, level)
+
+    if result is not None:
+        results.append(result)
+
+if not results:
+    raise FileNotFoundError("No model metrics were loaded.")
+
+df = pd.DataFrame(results)
+
+
+# ==========================================
+# 4. DISPLAY COMPARISON
+# ==========================================
+
+print("\n" + "=" * 90)
+print("FINAL MODEL PERFORMANCE COMPARISON")
+print("=" * 90)
 
 print(df.to_string(index=False))
 
 
 # ==========================================
-# 3. SAVE COMPARISON TABLE
+# 5. SAVE COMPARISON TABLE
 # ==========================================
 
-os.makedirs("results/metrics", exist_ok=True)
+csv_path = OUTPUT_DIR / "final_model_comparison.csv"
 
-df.to_csv(
-    "results/metrics/model_comparison.csv",
-    index=False
-)
+df.to_csv(csv_path, index=False)
 
-print("\nComparison table saved!")
+print("\nComparison table saved:", csv_path)
 
 
 # ==========================================
-# 4. BAR CHART COMPARISON
+# 6. TRANSACTION-LEVEL COMPARISON
 # ==========================================
 
-metrics = [
-    "Accuracy",
-    "Precision",
-    "Recall",
-    "F1_Score"
-]
+transaction_df = df[
+    df["Prediction_Level"] == "Transaction"
+].copy()
 
-plt.figure(figsize=(10, 6))
+if not transaction_df.empty:
 
-x = range(len(metrics))
+    metrics = [
+        "Accuracy",
+        "Precision",
+        "Recall",
+        "F1_Score",
+        "ROC_AUC",
+        "PR_AUC"
+    ]
 
-width = 0.35
-
-plt.bar(
-    [i - width / 2 for i in x],
-    df.iloc[0][metrics],
-    width,
-    label="Centralized ML"
-)
-
-plt.bar(
-    [i + width / 2 for i in x],
-    df.iloc[1][metrics],
-    width,
-    label="GraphSAGE"
-)
-
-plt.xticks(
-    x,
-    metrics
-)
-
-plt.ylabel("Score")
-
-plt.title("Centralized ML vs GraphSAGE")
-
-plt.legend()
-
-plt.grid(axis="y")
-
-plt.tight_layout()
-
-os.makedirs("results/plots", exist_ok=True)
-
-plt.savefig(
-    "results/plots/model_comparison.png",
-    dpi=300,
-    bbox_inches="tight"
-)
-
-plt.close()
-
-print("Comparison chart saved!")
-
-
-# ==========================================
-# 5. PERFORMANCE DIFFERENCE
-# ==========================================
-
-print("\n" + "=" * 70)
-print("PERFORMANCE DIFFERENCES")
-print("=" * 70)
-
-for metric in metrics:
-
-    centralized = df.loc[0, metric]
-    graphsage = df.loc[1, metric]
-
-    difference = graphsage - centralized
-
-    print(
-        f"{metric}: "
-        f"Centralized = {centralized:.4f}, "
-        f"GraphSAGE = {graphsage:.4f}, "
-        f"Difference = {difference:+.4f}"
+    transaction_df.set_index("Model")[metrics].plot(
+        kind="bar",
+        figsize=(12, 6)
     )
 
+    plt.ylabel("Score")
+    plt.ylim(0, 1)
+    plt.title("Transaction-Level Model Comparison")
+    plt.xticks(rotation=0)
+    plt.grid(axis="y")
+    plt.legend(loc="best")
+    plt.tight_layout()
+
+    plt.savefig(
+        PLOT_DIR / "temporal_model_comparison.png",
+        dpi=300,
+        bbox_inches="tight"
+    )
+
+    plt.close()
+
+    print("Transaction comparison chart saved.")
+
 
 # ==========================================
-# 6. SUMMARY
+# 7. SAVE TEXT REPORT
 # ==========================================
 
-print("\nSUMMARY")
+report_path = OUTPUT_DIR / "final_model_comparison.txt"
 
-print(
-    f"GraphSAGE accuracy improved by "
-    f"{(df.loc[1, 'Accuracy'] - df.loc[0, 'Accuracy']) * 100:.2f} "
-    "percentage points."
-)
+with open(report_path, "w", encoding="utf-8") as file:
 
-print(
-    f"GraphSAGE recall improved by "
-    f"{(df.loc[1, 'Recall'] - df.loc[0, 'Recall']) * 100:.2f} "
-    "percentage points."
-)
+    file.write("FINAL MODEL PERFORMANCE COMPARISON\n")
+    file.write("=" * 80 + "\n\n")
 
-print(
-    f"GraphSAGE F1 improved by "
-    f"{(df.loc[1, 'F1_Score'] - df.loc[0, 'F1_Score']) * 100:.2f} "
-    "percentage points."
-)
+    file.write(
+        "Transaction-level models and account-level models "
+        "represent different prediction tasks.\n"
+        "Their metrics should not be interpreted as a direct "
+        "performance ranking.\n\n"
+    )
 
-print("\nModel comparison completed!")
+    file.write(df.to_string(index=False))
+    file.write("\n")
+
+print("Text report saved:", report_path)
+
+
+# ==========================================
+# 8. COMPLETION
+# ==========================================
+
+print("\n" + "=" * 90)
+print("MODEL COMPARISON COMPLETED")
+print("=" * 90)

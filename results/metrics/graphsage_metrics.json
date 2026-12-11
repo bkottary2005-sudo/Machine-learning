@@ -1,19 +1,23 @@
 {
-    "accuracy": 0.9215882549215882,
-    "precision": 0.34868421052631576,
-    "recall": 0.7412587412587412,
-    "f1_score": 0.4742729306487696,
-    "roc_auc": 0.9059962462204928,
-    "best_epoch": 72,
-    "best_validation_loss": 0.6828916072845459,
-    "confusion_matrix": [
-        [
-            2656,
-            198
-        ],
-        [
-            37,
-            106
-        ]
-    ]
+    "model": "Historical GraphSAGE",
+    "historical_cutoff": 104,
+    "total_accounts": 19969,
+    "historical_edges": 93544,
+    "train_accounts": 13978,
+    "validation_accounts": 2995,
+    "test_accounts": 2996,
+    "input_features": 10,
+    "best_epoch": 67,
+    "best_validation_loss": 0.8561606407165527,
+    "threshold": 0.5,
+    "accuracy": 0.8604806408544726,
+    "precision": 0.1853546910755149,
+    "recall": 0.5664335664335665,
+    "f1_score": 0.2793103448275862,
+    "roc_auc": 0.7894793604572784,
+    "average_precision": 0.5180429542246127,
+    "true_negatives": 2497,
+    "false_positives": 356,
+    "false_negatives": 62,
+    "true_positives": 81
 }

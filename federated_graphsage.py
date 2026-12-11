@@ -1,346 +1,186 @@
-import os
+"""Train a simulated FedAvg GraphSAGE model on isolated account subgraphs."""
+
 import copy
-import torch
-import pandas as pd
+import json
+import random
+from pathlib import Path
+
 import numpy as np
+import pandas as pd
+import torch
+import torch.nn.functional as F
 
-from torch.nn import functional as F
-from torch_geometric.nn import SAGEConv
+from federated_graph_data import load_federated_partitions, make_local_graph
+from graphsage_model import GraphSAGE
 
+PROJECT_ROOT = Path(__file__).resolve().parent
+DATA_PATH = PROJECT_ROOT / "Data" / "processed" / "graphsage_data.pt"
+MODEL_PATH = PROJECT_ROOT / "results" / "models" / "federated_graphsage_simulated_model.pth"
+CONFIG_PATH = PROJECT_ROOT / "results" / "models" / "federated_graphsage_simulated_config.json"
+METRICS_DIR = PROJECT_ROOT / "results" / "metrics"
 
-# ============================================================
-# 1. CONFIGURATION
-# ============================================================
-
-NUM_BANKS = 3
 NUM_ROUNDS = 5
 LOCAL_EPOCHS = 3
 LEARNING_RATE = 0.01
 HIDDEN_DIM = 64
-
-DATA_PATH = "Data/processed/graphsage_data.pt"
-
-PARTITION_DIR = "Data/processed/federated"
-MODEL_DIR = "results/models"
-METRICS_DIR = "results/metrics"
-
-os.makedirs(MODEL_DIR, exist_ok=True)
-os.makedirs(METRICS_DIR, exist_ok=True)
+RANDOM_STATE = 42
 
 
-# ============================================================
-# 2. GRAPH SAGE MODEL
-# ============================================================
-
-class GraphSAGE(torch.nn.Module):
-
-    def __init__(self, input_dim, hidden_dim=64):
-
-        super().__init__()
-
-        self.conv1 = SAGEConv(input_dim, hidden_dim)
-        self.conv2 = SAGEConv(hidden_dim, hidden_dim)
-
-        self.classifier = torch.nn.Linear(hidden_dim, 1)
-
-    def forward(self, x, edge_index):
-
-        x = self.conv1(x, edge_index)
-        x = F.relu(x)
-        x = F.dropout(x, p=0.3, training=self.training)
-
-        x = self.conv2(x, edge_index)
-        x = F.relu(x)
-
-        x = self.classifier(x)
-
-        return x.squeeze(-1)
+def _validation_loss(model, local_graphs):
+    total_loss = 0.0
+    total_nodes = 0
+    model.eval()
+    with torch.no_grad():
+        for graph in local_graphs.values():
+            mask = graph["val_mask"]
+            if not mask.any():
+                continue
+            logits = model(graph["x"], graph["edge_index"])
+            loss = F.binary_cross_entropy_with_logits(
+                logits[mask],
+                graph["y"][mask],
+                reduction="sum",
+            )
+            total_loss += float(loss.item())
+            total_nodes += int(mask.sum())
+    if not total_nodes:
+        raise ValueError("No validation nodes are available across client partitions.")
+    return total_loss / total_nodes
 
 
-# ============================================================
-# 3. LOAD GRAPH DATA
-# ============================================================
-
-print("=" * 70)
-print("FEDERATED GRAPHSAGE TRAINING")
-print("=" * 70)
-
-data = torch.load(
-    DATA_PATH,
-    map_location="cpu",
-    weights_only=False
-)
-
-print("\nGraph loaded")
-print("Nodes:", data.num_nodes)
-print("Features:", data.x.shape[1])
-print("Edges:", data.edge_index.shape[1])
-
-
-# ============================================================
-# 4. LOAD BANK PARTITIONS
-# ============================================================
-
-bank_nodes = {}
-
-for bank_id in range(NUM_BANKS):
-
-    bank_name = f"Bank_{bank_id + 1}"
-
-    file_path = os.path.join(
-        PARTITION_DIR,
-        f"{bank_name}_nodes.csv"
-    )
-
-    df = pd.read_csv(file_path)
-
-    bank_nodes[bank_name] = df["node_index"].values
-
-    print(
-        f"{bank_name}: "
-        f"{len(bank_nodes[bank_name])} nodes loaded"
-    )
-
-
-# ============================================================
-# 5. DEFINE LOCAL TRAINING NODES
-# ============================================================
-
-global_train_nodes = torch.where(data.train_mask)[0].numpy()
-
-bank_train_nodes = {}
-
-for bank_name, nodes in bank_nodes.items():
-
-    local_train = np.intersect1d(
-        nodes,
-        global_train_nodes
-    )
-
-    bank_train_nodes[bank_name] = torch.tensor(
-        local_train,
-        dtype=torch.long
-    )
-
-    print(
-        f"{bank_name} local training nodes: "
-        f"{len(local_train)}"
-    )
-
-
-# ============================================================
-# 6. INITIALIZE GLOBAL MODEL
-# ============================================================
-
-global_model = GraphSAGE(
-    input_dim=data.x.shape[1],
-    hidden_dim=HIDDEN_DIM
-)
-
-global_weights = global_model.state_dict()
-
-
-# ============================================================
-# 7. LOCAL TRAINING FUNCTION
-# ============================================================
-
-def local_train(bank_name, global_weights):
-
-    print(f"\nTraining {bank_name}...")
-
-    local_model = GraphSAGE(
-        input_dim=data.x.shape[1],
-        hidden_dim=HIDDEN_DIM
-    )
-
-    local_model.load_state_dict(global_weights)
-
-    optimizer = torch.optim.Adam(
-        local_model.parameters(),
-        lr=LEARNING_RATE
-    )
-
-    local_nodes = bank_train_nodes[bank_name]
-
-    local_labels = data.y[local_nodes]
-
-    fraud_count = int(local_labels.sum())
-
-    legit_count = int(len(local_labels) - fraud_count)
-
-    pos_weight = torch.tensor(
-        [legit_count / max(fraud_count, 1)],
-        dtype=torch.float
-    )
-
-    criterion = torch.nn.BCEWithLogitsLoss(
-        pos_weight=pos_weight
-    )
-
-    for epoch in range(LOCAL_EPOCHS):
-
-        local_model.train()
-
-        optimizer.zero_grad()
-
-        logits = local_model(
-            data.x,
-            data.edge_index
+def _fedavg(client_weights, client_sizes):
+    total_samples = sum(client_sizes)
+    if not total_samples:
+        raise ValueError("FedAvg cannot aggregate empty client updates.")
+    averaged = copy.deepcopy(client_weights[0])
+    for name in averaged:
+        averaged[name] = sum(
+            weights[name] * (size / total_samples)
+            for weights, size in zip(client_weights, client_sizes)
         )
+    return averaged
 
-        local_loss = criterion(
-            logits[local_nodes],
-            data.y[local_nodes]
-        )
 
-        local_loss.backward()
+def main():
+    if not DATA_PATH.is_file():
+        raise FileNotFoundError(f"Processed graph is missing: {DATA_PATH}")
+    graph_data = torch.load(DATA_PATH, map_location="cpu", weights_only=False)
+    if not isinstance(graph_data, dict) or not {
+        "x", "y", "edge_index", "train_mask", "val_mask", "test_mask",
+        "account_ids", "feature_columns",
+    }.issubset(graph_data):
+        raise ValueError("Processed graph has an incomplete schema.")
 
-        optimizer.step()
+    partitions = load_federated_partitions(PROJECT_ROOT, graph_data["x"].shape[0])
+    local_graphs = {
+        bank: make_local_graph(graph_data, nodes)
+        for bank, nodes in partitions.items()
+    }
+    for bank, graph in local_graphs.items():
+        if not graph["train_mask"].any() or not graph["val_mask"].any():
+            raise ValueError(f"{bank} has no training or validation nodes.")
 
+    random.seed(RANDOM_STATE)
+    np.random.seed(RANDOM_STATE)
+    torch.manual_seed(RANDOM_STATE)
+    input_dim = graph_data["x"].shape[1]
+    global_model = GraphSAGE(input_dim=input_dim, hidden_dim=HIDDEN_DIM)
+    global_weights = copy.deepcopy(global_model.state_dict())
+    round_results = []
+    best_validation_loss = float("inf")
+    best_round = 0
+    best_weights = None
+
+    for round_index in range(1, NUM_ROUNDS + 1):
+        client_weights = []
+        client_sizes = []
+        for bank, graph in local_graphs.items():
+            local_model = GraphSAGE(input_dim=input_dim, hidden_dim=HIDDEN_DIM)
+            local_model.load_state_dict(global_weights)
+            optimizer = torch.optim.Adam(
+                local_model.parameters(),
+                lr=LEARNING_RATE,
+            )
+            train_mask = graph["train_mask"]
+            labels = graph["y"][train_mask]
+            positive_count = int(labels.sum().item())
+            negative_count = int(len(labels) - positive_count)
+            if positive_count == 0:
+                raise ValueError(f"{bank} training partition has no positive labels.")
+            criterion = torch.nn.BCEWithLogitsLoss(
+                pos_weight=torch.tensor(
+                    negative_count / positive_count,
+                    dtype=torch.float32,
+                )
+            )
+
+            for _ in range(LOCAL_EPOCHS):
+                local_model.train()
+                optimizer.zero_grad()
+                logits = local_model(graph["x"], graph["edge_index"])
+                loss = criterion(logits[train_mask], graph["y"][train_mask])
+                loss.backward()
+                optimizer.step()
+
+            client_weights.append(
+                {
+                    name: value.detach().cpu().clone()
+                    for name, value in local_model.state_dict().items()
+                }
+            )
+            client_sizes.append(int(train_mask.sum()))
+
+        global_weights = _fedavg(client_weights, client_sizes)
+        global_model.load_state_dict(global_weights)
+        validation_loss = _validation_loss(global_model, local_graphs)
+        round_results.append({
+            "round": round_index,
+            "local_training_nodes": sum(client_sizes),
+            "validation_loss": validation_loss,
+        })
         print(
-            f"{bank_name} | "
-            f"Epoch {epoch + 1}/{LOCAL_EPOCHS} | "
-            f"Loss: {local_loss.item():.4f}"
+            f"Round {round_index}/{NUM_ROUNDS} | "
+            f"validation loss: {validation_loss:.6f}"
         )
+        if validation_loss < best_validation_loss:
+            best_validation_loss = validation_loss
+            best_round = round_index
+            best_weights = copy.deepcopy(global_weights)
 
-    return (
-        local_model.state_dict(),
-        len(local_nodes)
-    )
+    if best_weights is None:
+        raise RuntimeError("Federated training did not produce a best model.")
 
+    model_path = MODEL_PATH
+    config_path = CONFIG_PATH
+    model_path.parent.mkdir(parents=True, exist_ok=True)
+    torch.save(best_weights, model_path)
+    with config_path.open("w", encoding="utf-8") as config_file:
+        json.dump({
+            "model": "Federated GraphSAGE",
+            "training_mode": "simulated FedAvg on isolated account subgraphs",
+            "partition_source": "Data/bank_partitions/Bank_{A,B,C}_accounts.csv",
+            "feature_columns": list(graph_data["feature_columns"]),
+            "client_count": len(local_graphs),
+            "rounds": NUM_ROUNDS,
+            "local_epochs": LOCAL_EPOCHS,
+            "best_round": best_round,
+            "best_validation_loss": best_validation_loss,
+            "preprocessing": (
+                "Features and scaler were prepared centrally before account partitioning."
+            ),
+            "privacy_claim": (
+                "Simulation only; this does not establish a real-world privacy guarantee."
+            ),
+        }, config_file, indent=2)
 
-# ============================================================
-# 8. FEDERATED AVERAGING
-# ============================================================
-
-def fedavg(local_weights, local_sizes):
-
-    total_samples = sum(local_sizes)
-
-    averaged_weights = copy.deepcopy(
-        local_weights[0]
-    )
-
-    for key in averaged_weights.keys():
-
-        averaged_weights[key] = torch.zeros_like(
-            local_weights[0][key]
-        )
-
-        for bank_id in range(NUM_BANKS):
-
-            weight = (
-                local_sizes[bank_id] /
-                total_samples
-            )
-
-            averaged_weights[key] += (
-                local_weights[bank_id][key] * weight
-            )
-
-    return averaged_weights
-
-
-# ============================================================
-# 9. FEDERATED TRAINING LOOP
-# ============================================================
-
-round_results = []
-
-for round_id in range(NUM_ROUNDS):
-
-    print("\n" + "=" * 70)
-
-    print(
-        f"FEDERATED ROUND "
-        f"{round_id + 1}/{NUM_ROUNDS}"
-    )
-
-    print("=" * 70)
-
-    local_weights = []
-    local_sizes = []
-
-    # Each bank trains locally
-    for bank_name in bank_train_nodes:
-
-        weights, size = local_train(
-            bank_name,
-            global_weights
-        )
-
-        local_weights.append(weights)
-        local_sizes.append(size)
-
-    # Aggregate updates
-    global_weights = fedavg(
-        local_weights,
-        local_sizes
-    )
-
-    global_model.load_state_dict(
-        global_weights
-    )
-
-    print("\nFedAvg aggregation completed!")
-
-    round_results.append({
-        "Round": round_id + 1,
-        "Total_Local_Training_Nodes": sum(local_sizes)
-    })
+    METRICS_DIR.mkdir(parents=True, exist_ok=True)
+    rounds_path = METRICS_DIR / "federated_graphsage_simulated_rounds.csv"
+    pd.DataFrame(round_results).to_csv(rounds_path, index=False)
+    print(f"Best validation round: {best_round}")
+    print(f"Saved simulated federated checkpoint: {model_path}")
+    print(f"Saved configuration: {config_path}")
+    print(f"Saved round history: {rounds_path}")
 
 
-# ============================================================
-# 10. SAVE FINAL MODEL
-# ============================================================
-
-model_path = os.path.join(
-    MODEL_DIR,
-    "federated_graphsage_model.pth"
-)
-
-torch.save(
-    global_model.state_dict(),
-    model_path
-)
-
-print("\nFederated model saved:")
-print(model_path)
-
-
-# ============================================================
-# 11. SAVE ROUND METRICS
-# ============================================================
-
-round_df = pd.DataFrame(round_results)
-
-round_df.to_csv(
-    os.path.join(
-        METRICS_DIR,
-        "federated_graphsage_rounds.csv"
-    ),
-    index=False
-)
-
-
-# ============================================================
-# 12. COMPLETION
-# ============================================================
-
-print("\n" + "=" * 70)
-print("FEDERATED GRAPHSAGE TRAINING COMPLETED")
-print("=" * 70)
-
-print("\nBanks:", NUM_BANKS)
-print("Rounds:", NUM_ROUNDS)
-print("Local epochs:", LOCAL_EPOCHS)
-
-print("\nSaved files:")
-print(model_path)
-
-print(
-    os.path.join(
-        METRICS_DIR,
-        "federated_graphsage_rounds.csv"
-    )
-)
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,2 @@
+Model,Evaluation,Threshold,Test_Accounts,Accuracy,Precision,Recall,F1_Score,ROC_AUC,Average_Precision,True_Negatives,False_Positives,False_Negatives,True_Positives,Privacy_Notice
+Federated GraphSAGE (simulated partitions),client-local induced test subgraphs,0.5,2996,0.8244325767690254,0.13799621928166353,0.5104895104895105,0.21726190476190477,0.7322693079790872,0.24461548673602304,2397,456,70,73,Simulated account partitions; does not establish a real-world privacy guarantee.

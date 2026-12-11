@@ -1,1597 +1,1263 @@
-﻿/* ============================================================
-   FINGRAPH INTELLIGENCE
-   UPDATED DASHBOARD JAVASCRIPT
-============================================================ */
+﻿"use strict";
 
-const API_URL = "http://127.0.0.1:8000";
+const API = "http://127.0.0.1:8000";
 
 let charts = {};
+let latestData = null;
+let downloadRows = [];
 
-let heroScene = null;
-let heroCamera = null;
-let heroRenderer = null;
+let allAnalyticsRows = [];
+let filteredAnalyticsRows = [];
 
-let networkScene = null;
-let networkCamera = null;
-let networkRenderer = null;
+let graphRenderer = null;
+let graphScene = null;
+let graphCamera = null;
+let graphGroup = null;
+let graphAnimation = null;
+let graphNodeObjects = [];
+let graphEdgeObjects = [];
+let graphCameraDistance = 50;
+let graphData = { nodes: [], edges: [] };
 
-let networkInitialized = false;
-let networkLoading = false;
-let networkAnimationId = null;
+const $ = id => document.getElementById(id);
 
-let currentPage = "overview";
+/* =========================================
+   GENERAL HELPERS
+========================================= */
 
-
-/* ============================================================
-   1. DASHBOARD NAVIGATION
-============================================================ */
-
-function navigateTo(pageName) {
-
-    const target = document.getElementById(pageName);
-
-    if (!target) {
-        console.error("Dashboard page not found:", pageName);
-        return;
-    }
-
-    document.querySelectorAll(".page").forEach(page => {
-        page.classList.remove("active");
-    });
-
-    document.querySelectorAll(".nav-link").forEach(link => {
-        link.classList.remove("active");
-    });
-
-    target.classList.add("active");
-
-    const activeLink = document.querySelector(
-        `.nav-link[data-page="${pageName}"]`
-    );
-
-    if (activeLink) {
-        activeLink.classList.add("active");
-    }
-
-    currentPage = pageName;
-
-    const titles = {
-        overview: "Overview",
-        analytics: "Financial Analytics",
-        ml: "ML Intelligence",
-        explainable: "Explainable AI",
-        graph: "Graph Intelligence",
-        detection: "Live Fraud Detection",
-        privacy: "Privacy & Security"
-    };
-
-    const title = document.getElementById("pageTitle");
-
-    if (title) {
-        title.textContent = titles[pageName] || "Dashboard";
-    }
-
-    history.replaceState(null, "", `#${pageName}`);
-    window.scrollTo({ top: 0, behavior: "instant" });
-
-    if (pageName === "graph") {
-
-        requestAnimationFrame(() => {
-            setTimeout(() => {
-                initializeNetwork3D();
-            }, 150);
-        });
-    }
-
-    setTimeout(() => {
-
-        resizeThreeScenes();
-
-        Object.values(charts).forEach(chart => {
-            if (chart) chart.resize();
-        });
-
-    }, 200);
+function text(id, value) {
+    if ($(id)) $(id).textContent = value;
 }
 
+function fmt(value) {
+    if (value === null || value === undefined || value === "") return "—";
+    const n = Number(value);
+    return Number.isFinite(n) ? n.toLocaleString() : String(value);
+}
 
-document.querySelectorAll(".nav-link").forEach(link => {
+function pct(value) {
+    return value == null || !Number.isFinite(Number(value))
+        ? "Unavailable"
+        : (Number(value) * 100).toFixed(2) + "%";
+}
 
-    link.addEventListener("click", event => {
+function esc(value) {
+    return String(value ?? "").replace(/[&<>"']/g, c => ({
+        "&": "&amp;",
+        "<": "&lt;",
+        ">": "&gt;",
+        '"': "&quot;",
+        "'": "&#039;"
+    })[c]);
+}
 
-        event.preventDefault();
+function first(obj, keys) {
+    for (const key of keys) {
+        if (obj && obj[key] !== undefined && obj[key] !== null) {
+            return obj[key];
+        }
+    }
+    return null;
+}
 
-        navigateTo(link.dataset.page);
+/* =========================================
+   API
+========================================= */
 
+async function post(path, body) {
+    const response = await fetch(API + path, {
+        method: "POST",
+        body
     });
 
+    const data = await response.json().catch(() => ({}));
+
+    if (!response.ok) {
+        throw new Error(data.detail || "Request failed: " + response.status);
+    }
+
+    return data;
+}
+
+/* =========================================
+   NAVIGATION
+========================================= */
+
+const titles = {
+    overview: "Executive Dashboard",
+    analytics: "Transaction Analytics",
+    graph: "Account Network",
+    monitoring: "Transaction Monitoring",
+    investigation: "Investigation Centre"
+};
+
+function navigateTo(page) {
+    if (!titles[page]) return;
+
+    document.querySelectorAll(".page").forEach(section => {
+        section.classList.toggle("active", section.id === page);
+    });
+
+    document.querySelectorAll(".nav-item").forEach(button => {
+        button.classList.toggle("active", button.dataset.page === page);
+    });
+
+    text("pageTitle", titles[page]);
+    text("breadcrumb", titles[page].toUpperCase());
+
+    if (page === "graph") {
+        setTimeout(resizeGraph, 150);
+    }
+}
+
+document.querySelectorAll(".nav-item[data-page]").forEach(button => {
+    button.addEventListener("click", () => navigateTo(button.dataset.page));
 });
 
+/* =========================================
+   DATA NORMALIZATION
+========================================= */
 
-/* ============================================================
-   2. CHART CONFIGURATION
-============================================================ */
-
-if (window.Chart) {
-    Chart.defaults.font.family = "'DM Sans', sans-serif";
-    Chart.defaults.color = "#82958A";
-    Chart.defaults.plugins.legend.labels.usePointStyle = true;
+function resultsFrom(data) {
+    for (const key of ["results", "predictions", "transactions", "data"]) {
+        if (Array.isArray(data?.[key])) return data[key];
+    }
+    return [];
 }
 
+function probability(row) {
+    const raw = first(row, [
+        "fraud_probability",
+        "hybrid_probability",
+        "probability",
+        "prediction_probability",
+        "risk_score"
+    ]);
 
-function createChart(id, config) {
+    if (raw === null) return null;
 
-    const canvas = document.getElementById(id);
+    let value = Number(raw);
 
-    if (!canvas) return;
+    if (!Number.isFinite(value)) return null;
+    if (value > 1 && value <= 100) value /= 100;
 
-    if (!window.Chart) {
-        canvas.parentElement.textContent =
-            "Charts are unavailable because Chart.js could not be loaded.";
-        return;
+    return value >= 0 && value <= 1 ? value : null;
+}
+
+function classification(row) {
+    const raw = first(row, [
+        "classification",
+        "prediction_label",
+        "prediction",
+        "label",
+        "predicted_class",
+        "result"
+    ]);
+
+    if (typeof raw === "number") {
+        return raw === 1 ? "Fraud" : "Legitimate";
     }
+
+    const value = String(raw ?? "").toLowerCase();
+
+    if (
+        value.includes("fraud") ||
+        value.includes("suspicious") ||
+        value === "1"
+    ) return "Fraud";
+
+    if (
+        value.includes("legitimate") ||
+        value.includes("normal") ||
+        value.includes("safe") ||
+        value === "0"
+    ) return "Legitimate";
+
+    const p = probability(row);
+
+    return p === null ? "Unknown" : p >= 0.5 ? "Fraud" : "Legitimate";
+}
+
+/* Only two risk categories: LOW and HIGH.
+   Threshold: 0.5 unless the backend supplies a risk label. */
+
+function risk(row) {
+    const supplied = first(row, [
+        "risk_level",
+        "risk_category",
+        "transaction_risk"
+    ]);
+
+    if (supplied !== null) {
+        const label = String(supplied).toLowerCase();
+
+        if (label.includes("high")) return "High";
+        if (label.includes("low")) return "Low";
+    }
+
+    const p = probability(row);
+
+    if (p === null) {
+        return classification(row) === "Fraud" ? "High" :
+            classification(row) === "Legitimate" ? "Low" : "Unavailable";
+    }
+
+    return p >= 0.5 ? "High" : "Low";
+}
+
+function txid(row, index) {
+    return first(row, [
+        "transaction_id",
+        "transactionId",
+        "TransactionID",
+        "id"
+    ]) ?? "Transaction " + (index + 1);
+}
+
+function average(rows) {
+    const values = rows.map(probability).filter(v => v !== null);
+
+    return values.length
+        ? values.reduce((a, b) => a + b, 0) / values.length
+        : null;
+}
+
+/* =========================================
+   CHARTS
+========================================= */
+
+function chart(id, type, labels, datasets, options = {}) {
+    const canvas = $(id);
+
+    if (!canvas || typeof Chart === "undefined") return;
 
     if (charts[id]) {
         charts[id].destroy();
+        delete charts[id];
     }
 
-    charts[id] = new Chart(canvas, config);
-}
-
-
-/* ============================================================
-   3. OVERVIEW CHART
-============================================================ */
-
-function initializeOverviewChart(summary) {
-
-    const models = summary.models.filter(
-        model => model.status === "saved_evaluation" && model.metrics.f1_score !== undefined
-    );
-
-    createChart("overviewChart", {
-
-        type: "bar",
-
-        data: {
-
-            labels: models.map(model => model.name),
-
-            datasets: [{
-
-                label: "F1 Score (%)",
-
-                data: models.map(model => model.metrics.f1_score * 100),
-
-                backgroundColor: [
-                    "#07966A",
-                    "#42B883",
-                    "#9BDDBB"
-                ],
-
-                borderRadius: 9
-
-            }]
-
-        },
-
+    charts[id] = new Chart(canvas, {
+        type,
+        data: { labels, datasets },
         options: {
-
             responsive: true,
             maintainAspectRatio: false,
-
             plugins: {
-                legend: {
-                    display: false
-                }
+                legend: { position: "bottom" }
             },
-
-            scales: {
-
-                y: {
-                    beginAtZero: true,
-                    max: 100,
-                    grid: {
-                        color: "#EEF4EF"
-                    }
-                },
-
-                x: {
-                    grid: {
-                        display: false
-                    }
-                }
-
-            }
-
+            scales: type === "doughnut" ? {} : {
+                x: { grid: { display: false } },
+                y: { beginAtZero: true }
+            },
+            ...options
         }
-
     });
-
 }
 
+/* =========================================
+   MAIN DASHBOARD RENDER
+========================================= */
 
-/* ============================================================
-   4. FINANCIAL ANALYTICS
-============================================================ */
+function render(data) {
+    latestData = data;
 
-function initializeAnalyticsCharts(summary) {
+    const rows = resultsFrom(data);
+    const summary = data.summary || {};
 
-    createChart("transactionChart", {
+    const total = Number(first(summary, [
+        "total_transactions", "total", "transaction_count"
+    ]) ?? rows.length);
 
-        type: "line",
+    const fraud = Number(first(summary, [
+        "predicted_fraud",
+        "fraud_transactions",
+        "suspicious_transactions",
+        "fraud_count"
+    ]) ?? rows.filter(r => classification(r) === "Fraud").length);
 
-        data: {
+    const legitimate = Number(first(summary, [
+        "predicted_legitimate",
+        "legitimate_transactions",
+        "lower_risk_transactions",
+        "legitimate_count"
+    ]) ?? Math.max(0, total - fraud));
 
-            labels: summary.activity.map(item => item.time),
+    let rate = first(summary, ["fraud_percentage", "fraud_rate"]);
 
-            datasets: [{
+    rate = rate === null
+        ? (total ? fraud / total * 100 : 0)
+        : Number(rate);
 
-                label: "Transactions per period",
+    if (rate <= 1) rate *= 100;
 
-                data: summary.activity.map(item => item.transactions),
+    text("totalTransactions", fmt(total));
+    text("fraudTransactions", fmt(fraud));
+    text("legitimateTransactions", fmt(legitimate));
+    text("fraudPercentage", rate.toFixed(2) + "%");
 
-                backgroundColor: [
-                    "#07966A",
-                    "#65C99B",
-                    "#A9E3C3"
-                ],
+    text("analyticsTotal", fmt(total));
+    text("analyticsFraud", fmt(fraud));
+    text("averageProbability", pct(average(rows)));
 
-                borderRadius: 9
+    text("resultTotal", fmt(total));
+    text("resultFraud", fmt(fraud));
+    text("resultLegitimate", fmt(legitimate));
+    text("resultPercentage", rate.toFixed(2) + "%");
 
-            }]
+    text("investigationFraud", fmt(fraud));
+    text("investigationTotal", fmt(total));
 
-        },
+    $("csvResults")?.classList.remove("hidden");
 
-        options: {
-            responsive: true,
-            maintainAspectRatio: false
-        }
+    downloadRows = rows;
 
-    });
+    renderTables(rows);
+    renderOverviewCharts(rows);
 
+    allAnalyticsRows = rows.map((row, index) => ({ row, index }));
 
-    createChart("fraudChart", {
+    if ($("riskFilter")) $("riskFilter").value = "All";
+    if ($("timeFilter")) $("timeFilter").value = "All";
 
-        type: "doughnut",
-
-        data: {
-
-            labels: [
-                "Non-fraud proxy label",
-                "Fraud proxy label"
-            ],
-
-            datasets: [{
-
-                data: [
-                    summary.dataset.proxy_non_fraud_transactions,
-                    summary.dataset.proxy_fraud_transactions
-                ],
-
-                backgroundColor: [
-                    "#B8EBD2",
-                    "#07966A"
-                ],
-
-                borderWidth: 4,
-                borderColor: "#FFFFFF"
-
-            }]
-
-        },
-
-        options: {
-            responsive: true,
-            maintainAspectRatio: false,
-            cutout: "70%"
-        }
-
-    });
-
-    createChart("activityChart", {
-        type: "line",
-        data: {
-            labels: summary.activity.map(item => item.time),
-            datasets: [
-                {
-                    label: "Unique senders",
-                    data: summary.activity.map(item => item.unique_senders),
-                    borderColor: "#07966A",
-                    tension: 0.25
-                },
-                {
-                    label: "Unique receivers",
-                    data: summary.activity.map(item => item.unique_receivers),
-                    borderColor: "#65C99B",
-                    tension: 0.25
-                }
-            ]
-        },
-        options: {
-            responsive: true,
-            maintainAspectRatio: false
-        }
-    });
-
+    applyAnalyticsFilters();
+    renderInvestigation(rows);
+    renderGraph(data);
 }
 
+/* =========================================
+   TABLES
+========================================= */
 
-/* ============================================================
-   5. ML INTELLIGENCE
-============================================================ */
+function renderTables(rows) {
+    if ($("predictionTable")) {
+        $("predictionTable").innerHTML = rows.map((row, index) => `
+            <tr>
+                <td>${esc(txid(row, index))}</td>
+                <td>${pct(probability(row))}</td>
+                <td>
+                    <span class="pill ${classification(row) === "Fraud" ? "fraud" : "safe"}">
+                        ${esc(classification(row))}
+                    </span>
+                </td>
+                <td class="${risk(row) === "High" ? "risk-high" : "risk-low"}">
+                    ${esc(risk(row))}
+                </td>
+            </tr>
+        `).join("") || '<tr><td colspan="4" class="empty">No results returned.</td></tr>';
+    }
 
-function initializeMLCharts(summary) {
+    if ($("recentTransactions")) {
+        $("recentTransactions").innerHTML = rows.slice(0, 8).map((row, index) => `
+            <tr>
+                <td>${esc(txid(row, index))}</td>
+                <td>${pct(probability(row))}</td>
+                <td>
+                    <span class="pill ${classification(row) === "Fraud" ? "fraud" : "safe"}">
+                        ${esc(classification(row))}
+                    </span>
+                </td>
+                <td>${esc(risk(row))}</td>
+            </tr>
+        `).join("") || '<tr><td colspan="4" class="empty">No transaction results.</td></tr>';
+    }
+}
 
-    const models = summary.models.filter(
-        model => model.status === "saved_evaluation"
+/* =========================================
+   OVERVIEW CHARTS
+========================================= */
+
+function renderOverviewCharts(rows) {
+    const fraud = rows.filter(r => classification(r) === "Fraud").length;
+    const legitimate = rows.length - fraud;
+
+    chart("overviewDistributionChart", "doughnut",
+        ["Suspicious", "Legitimate"],
+        [{
+            data: [fraud, legitimate],
+            backgroundColor: ["#d95e60", "#69a984"],
+            borderWidth: 0
+        }],
+        { cutout: "65%" }
     );
 
-    createChart("modelChart", {
+    const high = rows.filter(r => risk(r) === "High").length;
+    const low = rows.filter(r => risk(r) === "Low").length;
 
-        type: "bar",
-
-        data: {
-
-            labels: models.map(model => model.name),
-
-            datasets: [
-
-                {
-                    label: "Precision",
-                    data: models.map(model => model.metrics.precision * 100),
-                    backgroundColor: "#07966A"
-                },
-
-                {
-                    label: "Recall",
-                    data: models.map(model => model.metrics.recall * 100),
-                    backgroundColor: "#65C99B"
-                },
-
-                {
-                    label: "F1 Score",
-                    data: models.map(model => model.metrics.f1_score * 100),
-                    backgroundColor: "#B8EBD2"
-                }
-
-            ]
-
-        },
-
-        options: {
-            responsive: true,
-            maintainAspectRatio: false,
-            scales: {
-                y: {
-                    beginAtZero: true,
-                    max: 100
-                }
-            }
-        }
-
-    });
-
-
-    createChart("lossChart", {
-
-        type: "line",
-
-        data: {
-
-            labels: summary.training_history.map(item => item.epoch),
-
-            datasets: [
-
-                {
-
-                    label: "Training Loss",
-
-                    data: summary.training_history.map(item => item.training_loss),
-
-                    borderColor: "#07966A",
-                    tension: 0.4
-
-                },
-
-                {
-
-                    label: "Validation Loss",
-
-                    data: summary.training_history.map(item => item.validation_loss),
-
-                    borderColor: "#86CDA8",
-                    tension: 0.4
-
-                }
-
-            ]
-
-        },
-
-        options: {
-            responsive: true,
-            maintainAspectRatio: false
-        }
-
-    });
-
+    chart("overviewRiskChart", "bar",
+        ["Low", "High"],
+        [{
+            label: "Transactions",
+            data: [low, high],
+            backgroundColor: ["#69a984", "#d95e60"],
+            borderRadius: 7
+        }],
+        { plugins: { legend: { display: false } } }
+    );
 }
 
+/* =========================================
+   ANALYTICS FILTERS
+========================================= */
 
-/* ============================================================
-   6. EXPLAINABLE AI
-============================================================ */
+function getTimeValue(row) {
+    return first(row, [
+        "timestamp", "transaction_time", "datetime", "date", "time"
+    ]);
+}
 
-function initializeFeatureChart(summary) {
+function getTimeNumber(value) {
+    if (value === null || value === undefined) return null;
 
-    createChart("featureChart", {
+    const parsed = Date.parse(value);
+    if (Number.isFinite(parsed)) return parsed;
 
-        type: "bar",
+    const numeric = Number(value);
+    return Number.isFinite(numeric) ? numeric : null;
+}
 
-        data: {
+function applyAnalyticsFilters() {
+    const riskValue = $("riskFilter")?.value || "All";
+    const timeValue = $("timeFilter")?.value || "All";
 
-            labels: summary.feature_importance.map(
-                item => item.feature.replaceAll("_", " ")
-            ),
+    let filtered = [...allAnalyticsRows];
 
-            datasets: [{
+    if (riskValue !== "All") {
+        filtered = filtered.filter(item => risk(item.row) === riskValue);
+    }
 
-                label: "Feature Importance",
+    if (timeValue !== "All") {
+        const ordered = [...allAnalyticsRows].sort((a, b) =>
+            (getTimeNumber(getTimeValue(a.row)) ?? a.index) -
+            (getTimeNumber(getTimeValue(b.row)) ?? b.index)
+        );
 
-                data: summary.feature_importance.map(item => item.importance),
+        const midpoint = Math.floor(ordered.length / 2);
 
-                backgroundColor: "#07966A",
-                borderRadius: 7
+        const selected = timeValue === "Recent"
+            ? ordered.slice(midpoint)
+            : ordered.slice(0, midpoint);
 
-            }]
+        const selectedIds = new Set(selected.map(item => item.index));
 
-        },
+        filtered = filtered.filter(item => selectedIds.has(item.index));
+    }
 
-        options: {
+    filteredAnalyticsRows = filtered;
 
+    const rows = filtered.map(item => item.row);
+
+    renderAnalyticsCharts(rows);
+    renderAnalyticsTable(filtered);
+
+    text("analyticsTotal", fmt(rows.length));
+    text("analyticsFraud", fmt(
+        rows.filter(r => classification(r) === "Fraud").length
+    ));
+    text("averageProbability", pct(average(rows)));
+}
+
+function renderAnalyticsCharts(rows) {
+    const high = rows.filter(r => risk(r) === "High").length;
+    const low = rows.filter(r => risk(r) === "Low").length;
+
+    const lowAmount = rows
+        .filter(r => risk(r) === "Low")
+        .reduce((sum, r) => sum + (Number(first(r, ["value", "amount", "transaction_amount"])) || 0), 0);
+
+    const highAmount = rows
+        .filter(r => risk(r) === "High")
+        .reduce((sum, r) => sum + (Number(first(r, ["value", "amount", "transaction_amount"])) || 0), 0);
+
+    chart("analyticsDistributionChart", "doughnut",
+        ["Low", "High"],
+        [{
+            data: [low, high],
+            backgroundColor: ["#69a984", "#d95e60"],
+            borderWidth: 0
+        }],
+        { cutout: "65%" }
+    );
+
+    const bins = [0, 0, 0, 0, 0];
+
+    rows.forEach(row => {
+        const p = probability(row);
+        if (p !== null) bins[Math.min(4, Math.floor(p * 5))]++;
+    });
+
+    chart("probabilityChart", "bar",
+        ["0–20%", "20–40%", "40–60%", "60–80%", "80–100%"],
+        [{
+            label: "Transactions",
+            data: bins,
+            backgroundColor: "#78a889",
+            borderRadius: 6
+        }],
+        { plugins: { legend: { display: false } } }
+    );
+
+    chart("amountRiskChart", "bar",
+        ["Low", "High"],
+        [{
+            label: "Transaction amount",
+            data: [lowAmount, highAmount],
+            backgroundColor: ["#69a984", "#d95e60"],
+            borderRadius: 6
+        }],
+        { plugins: { legend: { display: false } } }
+    );
+
+    const accounts = {};
+
+    rows.filter(r => risk(r) === "High").forEach(row => {
+        const sender = first(row, ["sourceNodeId", "sender", "sender_id", "nameOrig"]);
+        const receiver = first(row, ["targetNodeId", "receiver", "receiver_id", "nameDest"]);
+
+        [sender, receiver].forEach(id => {
+            if (id !== null) accounts[String(id)] = (accounts[String(id)] || 0) + 1;
+        });
+    });
+
+    const top = Object.entries(accounts)
+        .sort((a, b) => b[1] - a[1])
+        .slice(0, 10);
+
+    chart("highRiskAccountsChart", "bar",
+        top.map(x => x[0]),
+        [{
+            label: "High-risk transaction associations",
+            data: top.map(x => x[1]),
+            backgroundColor: "#d95e60",
+            borderRadius: 6
+        }],
+        {
             indexAxis: "y",
-            responsive: true,
-            maintainAspectRatio: false,
-
-            plugins: {
-                legend: {
-                    display: false
-                }
-            }
-
+            plugins: { legend: { display: false } }
         }
+    );
 
+    const times = {};
+
+    rows.forEach(row => {
+        const value = getTimeValue(row);
+        if (value !== null) {
+            const key = String(value);
+            times[key] = (times[key] || 0) + 1;
+        }
     });
 
-}
+    const timeLabels = Object.keys(times).sort().slice(-30);
 
+    if (timeLabels.length) {
+        $("activityEmpty")?.classList.add("hidden");
 
-/* ============================================================
-   7. PRIVACY CHART
-============================================================ */
-
-function initializePrivacyChart(summary) {
-    const membership = summary.privacy?.membership_inference;
-
-    if (!membership) {
-        createEmptyChart(
-            "privacyChart",
-            "Membership-inference data is unavailable."
-        );
-        return;
-    }
-
-    createEmptyChart(
-        "privacyChart",
-        membership.reason || "No membership-inference metrics are available.",
-        membership.status === "diagnostic_only"
-            ? "Diagnostic only"
-            : "Data unavailable"
-    );
-}
-
-
-/* ============================================================
-   8. EMPTY CHART
-============================================================ */
-
-function createEmptyChart(id, message, title = "Data unavailable") {
-
-    const canvas = document.getElementById(id);
-
-    if (!canvas) return;
-
-    const parent = canvas.parentElement;
-    const emptyState = document.createElement("div");
-    emptyState.style.textAlign = "center";
-    emptyState.style.padding = "30px";
-    emptyState.style.color = "#82958A";
-
-    const heading = document.createElement("h3");
-    heading.textContent = title;
-    heading.style.color = "#087A54";
-
-    const description = document.createElement("p");
-    description.textContent = message;
-    emptyState.append(heading, description);
-    parent.replaceChildren(emptyState);
-
-}
-
-
-function setText(id, value) {
-    const element = document.getElementById(id);
-    if (element) element.textContent = value;
-}
-
-
-function modelByName(summary, name) {
-    return summary.models.find(model => model.name === name);
-}
-
-
-function updateModelCard(summary, prefix, name) {
-    const model = modelByName(summary, name);
-    if (!model || model.status !== "saved_evaluation") {
-        setText(`${prefix}F1`, "Unavailable");
-        setText(`${prefix}Precision`, "Unavailable");
-        setText(`${prefix}Recall`, "Unavailable");
-        setText(`${prefix}RocAuc`, "Unavailable");
-        setText(`${prefix}Status`, model ? model.reason : "No saved evaluation.");
-        return;
-    }
-
-    setText(`${prefix}F1`, `${(model.metrics.f1_score * 100).toFixed(2)}%`);
-    setText(`${prefix}Precision`, `${(model.metrics.precision * 100).toFixed(2)}%`);
-    setText(`${prefix}Recall`, `${(model.metrics.recall * 100).toFixed(2)}%`);
-    setText(`${prefix}RocAuc`, `${(model.metrics.roc_auc * 100).toFixed(2)}%`);
-    setText(`${prefix}Status`, `Saved evaluation; threshold ${model.metrics.threshold}`);
-}
-
-
-function updateDashboard(summary) {
-    const dataset = summary.dataset;
-    const central = modelByName(summary, "Centralized Temporal");
-    const xgboost = modelByName(summary, "XGBoost Temporal");
-    const privacy = summary.privacy.differential_privacy;
-    const membership = summary.privacy.membership_inference;
-    const dp = privacy.metrics || {};
-    const membershipMetrics = membership.metrics || {};
-
-    setText("dashboardTotalTransactions", dataset.total_transactions.toLocaleString());
-    setText("dashboardCentralF1", central?.metrics?.f1_score !== undefined
-        ? `${(central.metrics.f1_score * 100).toFixed(2)}%`
-        : "Unavailable");
-    setText("dashboardXgboostAuc", xgboost?.metrics?.roc_auc !== undefined
-        ? `${(xgboost.metrics.roc_auc * 100).toFixed(2)}%`
-        : "Unavailable");
-    setText("dashboardPrivacyEpsilon", dp.epsilon !== undefined
-        ? Number(dp.epsilon).toFixed(4)
-        : "Unavailable");
-
-    setText("analyticsDatasetSize", dataset.total_transactions.toLocaleString());
-    setText("analyticsTrainingSamples", summary.activity
-        .filter(item => item.time <= 104)
-        .reduce((sum, item) => sum + item.transactions, 0)
-        .toLocaleString());
-    setText("analyticsValidationSamples", summary.activity
-        .filter(item => item.time > 104 && item.time <= 119)
-        .reduce((sum, item) => sum + item.transactions, 0)
-        .toLocaleString());
-    setText("analyticsTestSamples", summary.activity
-        .filter(item => item.time > 119)
-        .reduce((sum, item) => sum + item.transactions, 0)
-        .toLocaleString());
-
-    updateModelCard(summary, "centralized", "Centralized Temporal");
-    updateModelCard(summary, "xgboost", "XGBoost Temporal");
-    updateModelCard(summary, "federated", "Federated GraphSAGE");
-
-    setText("datasetFraudProxyNotice", dataset.label_definition);
-    setText("privacyEpsilon", dp.epsilon !== undefined ? Number(dp.epsilon).toFixed(4) : "Unavailable");
-    setText("privacyDelta", dp.delta !== undefined ? String(dp.delta) : "Unavailable");
-    setText("privacyNoiseMultiplier", dp.noise_multiplier !== undefined
-        ? String(dp.noise_multiplier)
-        : "Unavailable");
-    setText("privacyDpAccuracy", dp.test_accuracy !== undefined
-        ? `${(Number(dp.test_accuracy) * 100).toFixed(2)}%`
-        : "Unavailable");
-    setText(
-        "membershipAuc",
-        membershipMetrics.attack_auc !== undefined
-            ? `${(membershipMetrics.attack_auc * 100).toFixed(2)}% diagnostic`
-            : "Not validated"
-    );
-    setText(
-        "membershipAccuracy",
-        membershipMetrics.attack_accuracy !== undefined
-            ? `${(membershipMetrics.attack_accuracy * 100).toFixed(2)}% diagnostic`
-            : "Not validated"
-    );
-    setText("membershipStatus", membership.reason);
-
-    initializeOverviewChart(summary);
-    initializeAnalyticsCharts(summary);
-    initializeMLCharts(summary);
-    if (summary.feature_importance.length) {
-        initializeFeatureChart(summary);
+        chart("activityChart", "line", timeLabels, [{
+            label: "Transactions",
+            data: timeLabels.map(k => times[k]),
+            borderColor: "#477c65",
+            backgroundColor: "#477c6525",
+            fill: true,
+            tension: 0.3
+        }]);
     } else {
-        createEmptyChart("featureChart", "Saved XGBoost feature importance is unavailable.");
-    }
-    initializePrivacyChart(summary);
-}
-
-
-async function loadDashboardSummary() {
-    try {
-        const response = await fetch(`${API_URL}/dashboard/summary`);
-        const data = await response.json();
-        if (!response.ok) {
-            throw new Error(data.detail || "Dashboard data request failed.");
+        $("activityEmpty")?.classList.remove("hidden");
+        if (charts.activityChart) {
+            charts.activityChart.destroy();
+            delete charts.activityChart;
         }
-        updateDashboard(data);
-        setText("dashboardDataStatus", "Showing saved project data.");
-    } catch (error) {
-        console.error("Could not load dashboard data:", error);
-        [
-            "dashboardTotalTransactions",
-            "dashboardCentralF1",
-            "dashboardXgboostAuc",
-            "dashboardPrivacyEpsilon",
-            "analyticsDatasetSize",
-            "analyticsTrainingSamples",
-            "analyticsValidationSamples",
-            "analyticsTestSamples",
-        ].forEach(id => setText(id, "Unavailable"));
-        setText("dashboardDataStatus", `Dashboard data unavailable: ${error.message}`);
-        [
-            "overviewChart",
-            "transactionChart",
-            "fraudChart",
-            "activityChart",
-            "modelChart",
-            "lossChart",
-            "featureChart",
-            "privacyChart",
-        ].forEach(id => createEmptyChart(id, "Connect to the backend to load saved project data."));
     }
 }
 
+function renderAnalyticsTable(items) {
+    if (!$("analyticsTable")) return;
 
-/* ============================================================
-   9. 3D HERO SHIELD
-============================================================ */
-
-function initializeHero3D() {
-
-    const container = document.getElementById("hero3D");
-
-    if (!container || !window.THREE) return;
-
-    if (heroRenderer) return;
-
-    const width = container.clientWidth;
-    const height = container.clientHeight;
-
-    if (!width || !height) return;
-
-    heroScene = new THREE.Scene();
-
-    heroCamera = new THREE.PerspectiveCamera(
-        45,
-        width / height,
-        0.1,
-        100
-    );
-
-    heroCamera.position.z = 8;
-
-    heroRenderer = new THREE.WebGLRenderer({
-        alpha: true,
-        antialias: true
-    });
-
-    heroRenderer.setSize(width, height);
-
-    container.appendChild(heroRenderer.domElement);
-
-    heroScene.add(
-        new THREE.AmbientLight(0xffffff, 1.5)
-    );
-
-    const light = new THREE.PointLight(
-        0x07966A,
-        3
-    );
-
-    light.position.set(3, 4, 5);
-
-    heroScene.add(light);
-
-    const geometry = new THREE.IcosahedronGeometry(1.6, 1);
-
-    const material = new THREE.MeshPhysicalMaterial({
-        color: 0x07966A,
-        metalness: 0.4,
-        roughness: 0.25,
-        wireframe: true
-    });
-
-    const shield = new THREE.Mesh(
-        geometry,
-        material
-    );
-
-    heroScene.add(shield);
-
-
-    function animate() {
-
-        requestAnimationFrame(animate);
-
-        shield.rotation.y += 0.006;
-        shield.rotation.x += 0.003;
-
-        heroRenderer.render(
-            heroScene,
-            heroCamera
-        );
-
-    }
-
-    animate();
-
+    $("analyticsTable").innerHTML = items.map(({ row, index }) => `
+        <tr>
+            <td>${esc(txid(row, index))}</td>
+            <td>${pct(probability(row))}</td>
+            <td>${esc(classification(row))}</td>
+            <td class="${risk(row) === "High" ? "risk-high" : "risk-low"}">
+                ${esc(risk(row))}
+            </td>
+        </tr>
+    `).join("") || '<tr><td colspan="4" class="empty">No matching transactions.</td></tr>';
 }
 
+$("riskFilter")?.addEventListener("change", applyAnalyticsFilters);
+$("timeFilter")?.addEventListener("change", applyAnalyticsFilters);
 
-/* ============================================================
-   10. LARGE 3D TRANSACTION NETWORK
-============================================================ */
+$("clearFilters")?.addEventListener("click", () => {
+    $("riskFilter").value = "All";
+    $("timeFilter").value = "All";
+    applyAnalyticsFilters();
+});
 
-async function initializeNetwork3D() {
+/* =========================================
+   INVESTIGATION CENTRE
+========================================= */
 
-    if (currentPage !== "graph") return;
+function renderInvestigation(rows) {
+    const flagged = rows
+        .map((row, index) => ({ row, index }))
+        .filter(item => classification(item.row) === "Fraud");
 
-    const container = document.getElementById("network3D");
+    text("investigationHigh", fmt(
+        flagged.filter(item => risk(item.row) === "High").length
+    ));
 
-    if (!container) {
-        console.error("ERROR: #network3D not found in HTML.");
+    if (!$("investigationTable")) return;
+
+    $("investigationTable").innerHTML = flagged.map(({ row, index }) => `
+        <tr>
+            <td>${esc(txid(row, index))}</td>
+            <td>${pct(probability(row))}</td>
+            <td><span class="pill fraud">Fraud</span></td>
+            <td class="risk-high">${esc(risk(row))}</td>
+        </tr>
+    `).join("") || '<tr><td colspan="4" class="empty">No suspicious transactions.</td></tr>';
+}
+
+/* =========================================
+   GRAPH DATA NORMALIZATION
+========================================= */
+
+function normalizeGraph(data) {
+    const graph = data.graph || data.network ||
+        data.transaction_graph || data.account_graph || {};
+
+    const rawNodes = Array.isArray(graph.nodes)
+        ? graph.nodes
+        : Array.isArray(data.nodes) ? data.nodes : [];
+
+    const rawEdges = Array.isArray(graph.edges)
+        ? graph.edges
+        : Array.isArray(graph.links) ? graph.links
+        : Array.isArray(data.edges) ? data.edges : [];
+
+    const rows = resultsFrom(data);
+    const nodeMap = new Map();
+    const edges = [];
+
+    function idString(value) {
+        if (value && typeof value === "object") {
+            value = first(value, ["id", "account_id", "accountId", "node_id"]);
+        }
+        return value === null || value === undefined || value === ""
+            ? null : String(value);
+    }
+
+    function addNode(id, properties = {}) {
+        id = idString(id);
+        if (id === null) return;
+
+        const rawScore = first(properties, [
+            "account_risk_score",
+            "accountRiskScore",
+            "account_fraud_probability",
+            "account_risk_probability",
+            "account_risk"
+        ]);
+
+        let score = rawScore === null ? null : Number(rawScore);
+
+        if (score !== null && score > 1 && score <= 100) score /= 100;
+
+        if (score !== null && (!Number.isFinite(score) || score < 0 || score > 1)) {
+            score = null;
+        }
+
+        const existing = nodeMap.get(id) || {};
+
+        nodeMap.set(id, {
+            ...existing,
+            id,
+            label: String(first(properties, ["label", "name", "account_name"]) ?? id),
+            risk: score ?? existing.risk ?? null
+        });
+    }
+
+    rawNodes.forEach(node => {
+        addNode(first(node, ["id", "account_id", "accountId", "node_id", "name"]), node);
+    });
+
+    function addEdge(edge, index) {
+        const source = idString(first(edge, [
+            "source", "sourceNodeId", "sender", "sender_id", "from"
+        ]));
+
+        const target = idString(first(edge, [
+            "target", "targetNodeId", "receiver", "receiver_id", "to"
+        ]));
+
+        if (!source || !target) return;
+
+        addNode(source);
+        addNode(target);
+
+        edges.push({
+            ...edge,
+            id: String(first(edge, ["transaction_id", "transactionId", "id"]) ?? index),
+            source,
+            target
+        });
+    }
+
+    rawEdges.forEach(addEdge);
+
+    // If the backend does not return graph edges, derive connections
+    // from actual sender and receiver columns in the uploaded transactions.
+    if (!edges.length) {
+        rows.forEach((row, index) => {
+            const source = idString(first(row, [
+                "sourceNodeId", "sender", "sender_id", "source", "nameOrig"
+            ]));
+
+            const target = idString(first(row, [
+                "targetNodeId", "receiver", "receiver_id", "target", "nameDest"
+            ]));
+
+            if (!source || !target) return;
+
+            addNode(source, {
+                account_risk_score: first(row, [
+                    "sender_risk_score", "source_risk_score"
+                ])
+            });
+
+            addNode(target, {
+                account_risk_score: first(row, [
+                    "receiver_risk_score", "target_risk_score"
+                ])
+            });
+
+            edges.push({
+                ...row,
+                id: String(first(row, ["transaction_id", "transactionId", "id"]) ?? index),
+                source,
+                target
+            });
+        });
+    }
+
+    return { nodes: [...nodeMap.values()], edges };
+}
+
+/* =========================================
+   GRAPH CLEANUP
+========================================= */
+
+function destroyGraph() {
+    if (graphAnimation) cancelAnimationFrame(graphAnimation);
+    graphAnimation = null;
+
+    if (graphRenderer) {
+        graphRenderer.dispose();
+        graphRenderer.domElement.remove();
+    }
+
+    graphRenderer = null;
+    graphScene = null;
+    graphCamera = null;
+    graphGroup = null;
+    graphNodeObjects = [];
+    graphEdgeObjects = [];
+}
+
+/* =========================================
+   GRAPH DETAILS
+========================================= */
+
+function showNodeDetails(node) {
+    const panel = $("nodeDetails");
+    if (!panel) return;
+
+    panel.innerHTML = `
+        <p><strong>Account ID:</strong> ${esc(node.id)}</p>
+        <p><strong>Account risk:</strong> ${
+            node.risk === null ? "Unavailable" : pct(node.risk)
+        }</p>
+        <p><strong>Account name:</strong> ${esc(node.label)}</p>
+    `;
+}
+
+function showEdgeDetails(edge) {
+    const panel = $("edgeDetails");
+    if (!panel) return;
+
+    panel.innerHTML = `
+        <p><strong>Transaction ID:</strong> ${esc(edge.id)}</p>
+        <p><strong>Sender:</strong> ${esc(edge.source)}</p>
+        <p><strong>Receiver:</strong> ${esc(edge.target)}</p>
+        <p><strong>Amount:</strong> ${esc(first(edge, ["amount", "value", "transaction_amount"]) ?? "Unavailable")}</p>
+    `;
+}
+
+/* =========================================
+   GRAPH RENDER
+========================================= */
+
+function renderGraph(data) {
+    graphData = normalizeGraph(data);
+
+    text("graphNodeCount", fmt(graphData.nodes.length));
+    text("graphEdgeCount", fmt(graphData.edges.length));
+    text("analyticsAccounts", fmt(graphData.nodes.length));
+
+    const highRiskAccounts = graphData.nodes.filter(
+        node => node.risk !== null && node.risk >= 0.5
+    ).length;
+
+    text("graphRiskCount", fmt(highRiskAccounts));
+
+    destroyGraph();
+
+    const container = $("network3D");
+    if (!container) return;
+
+    container.innerHTML = "";
+
+    if (!graphData.nodes.length) {
+        container.innerHTML = `
+            <div class="graph-empty">
+                <h3>No account network data available</h3>
+                <p>Check that your CSV contains sender and receiver account IDs.</p>
+            </div>`;
+        text("graphStatus", "NO GRAPH DATA");
         return;
     }
 
     if (!window.THREE) {
-        console.error("ERROR: Three.js library is not loaded.");
-
-        container.innerHTML = `
-            <div class="graph-loading">
-                Three.js failed to load. Check your internet connection.
-            </div>
-        `;
-
+        text("graphStatus", "THREE.JS NOT AVAILABLE");
         return;
     }
 
-    if (networkInitialized && networkRenderer) {
-        resizeNetwork();
-        return;
-    }
+    initGraph(graphData);
+}
 
-    if (networkLoading) return;
-    networkLoading = true;
-    container.innerHTML = '<div class="graph-loading">Loading sampled transaction network...</div>';
+/* =========================================
+   GRAPH INITIALIZATION
+========================================= */
 
-    let networkData;
-    try {
-        const response = await fetch(`${API_URL}/dashboard/network`);
-        const data = await response.json();
-        if (!response.ok) {
-            throw new Error(data.detail || "Network data request failed.");
-        }
-        if (
-            !Array.isArray(data.nodes) ||
-            !Array.isArray(data.edges) ||
-            data.nodes.length === 0
-        ) {
-            throw new Error("Network data response has an invalid schema.");
-        }
-        networkData = data;
-    } catch (error) {
-        console.error("Could not load transaction network:", error);
-        const message = document.createElement("div");
-        message.className = "graph-loading";
-        message.textContent = `Transaction network unavailable: ${error.message}`;
-        container.replaceChildren(message);
-        networkLoading = false;
-        return;
-    }
+function initGraph(graph) {
+    const container = $("network3D");
+    const width = container.clientWidth || 900;
+    const height = container.clientHeight || 520;
 
-    networkLoading = false;
+    graphScene = new THREE.Scene();
+    graphScene.background = new THREE.Color(0xf7faf8);
 
-    if (currentPage !== "graph") return;
+    graphCamera = new THREE.PerspectiveCamera(50, width / height, 0.1, 2000);
 
-    const width = container.clientWidth;
-    const height = container.clientHeight;
+    graphRenderer = new THREE.WebGLRenderer({ antialias: true });
+    graphRenderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+    graphRenderer.setSize(width, height);
+    container.appendChild(graphRenderer.domElement);
 
-    if (width < 10 || height < 10) {
-        console.warn("Graph container not ready. Retrying...");
-        if (currentPage === "graph") {
-            setTimeout(initializeNetwork3D, 300);
-        }
-        return;
-    }
+    graphScene.add(new THREE.AmbientLight(0xffffff, 1.5));
 
-    console.log("Initializing 3D transaction network...");
+    const light = new THREE.DirectionalLight(0xffffff, 1);
+    light.position.set(15, 20, 30);
+    graphScene.add(light);
 
-    container.innerHTML = "";
+    graphGroup = new THREE.Group();
+    graphScene.add(graphGroup);
 
-    networkScene = new THREE.Scene();
+    const nodes = graph.nodes;
+    const edges = graph.edges;
 
-    networkCamera = new THREE.PerspectiveCamera(
-        50,
-        width / height,
-        0.1,
-        1000
-    );
+    // Build adjacency list for connected account groups.
+    const adjacency = new Map(nodes.map(node => [node.id, []]));
 
-    networkCamera.position.set(0, 0, 17);
-
-    networkRenderer = new THREE.WebGLRenderer({
-        antialias: true,
-        alpha: false
+    edges.forEach(edge => {
+        adjacency.get(edge.source)?.push(edge.target);
+        adjacency.get(edge.target)?.push(edge.source);
     });
 
-    networkRenderer.setPixelRatio(
-        Math.min(window.devicePixelRatio, 2)
-    );
+    // Find connected components.
+    const visited = new Set();
+    const components = [];
 
-    networkRenderer.setSize(width, height);
+    nodes.forEach(node => {
+        if (visited.has(node.id)) return;
 
-    networkRenderer.setClearColor(0xEFFAF3, 1);
+        const queue = [node.id];
+        const component = [];
+        visited.add(node.id);
 
-    container.appendChild(networkRenderer.domElement);
+        while (queue.length) {
+            const current = queue.shift();
+            component.push(current);
 
+            (adjacency.get(current) || []).forEach(next => {
+                if (!visited.has(next)) {
+                    visited.add(next);
+                    queue.push(next);
+                }
+            });
+        }
 
-    /* Lighting */
+        components.push(component);
+    });
 
-    networkScene.add(
-        new THREE.AmbientLight(0xffffff, 1.8)
-    );
+    // Position connected accounts together.
+    const positions = new Map();
+    const componentRadius = components.length > 1
+        ? Math.min(30, components.length * 3)
+        : 0;
 
-    const mainLight = new THREE.PointLight(
-        0x07966A,
-        4
-    );
+    components.forEach((component, componentIndex) => {
+        const componentAngle =
+            componentIndex / components.length * Math.PI * 2;
 
-    mainLight.position.set(5, 8, 12);
+        const centerX = Math.cos(componentAngle) * componentRadius;
+        const centerY = Math.sin(componentAngle) * componentRadius;
 
-    networkScene.add(mainLight);
+        const localRadius = component.length > 1
+            ? Math.max(3, Math.sqrt(component.length) * 2)
+            : 0;
 
+        component.forEach((id, index) => {
+            const angle = index / component.length * Math.PI * 2;
 
-    /* Sampled account nodes */
-
-    const nodePositions = new Map();
-
-    networkData.nodes.forEach((account, index) => {
-        const nodeCount = networkData.nodes.length;
-        const angle = index * Math.PI * (3 - Math.sqrt(5));
-        const vertical = 1 - ((index + 0.5) / nodeCount) * 2;
-        const radiusAtHeight = Math.sqrt(1 - vertical * vertical);
-        const position = new THREE.Vector3(
-            Math.cos(angle) * radiusAtHeight * 4.5,
-            vertical * 4.5,
-            Math.sin(angle) * radiusAtHeight * 4.5
-        );
-        const suspicious = Number(account.fraud_proxy_label) === 1;
-
-        const nodeGeometry = new THREE.SphereGeometry(
-            suspicious ? 0.22 : 0.16,
-            24,
-            24
-        );
-
-        const nodeMaterial = new THREE.MeshStandardMaterial({
-
-            color: suspicious ? 0xE35D6A : 0x07966A,
-
-            emissive: suspicious ? 0x8D1F30 : 0x045C3C,
-
-            emissiveIntensity: 0.35,
-
-            metalness: 0.25,
-
-            roughness: 0.2
-
+            positions.set(id, new THREE.Vector3(
+                centerX + Math.cos(angle) * localRadius,
+                centerY + Math.sin(angle) * localRadius,
+                0
+            ));
         });
+    });
 
-        const node = new THREE.Mesh(
-            nodeGeometry,
-            nodeMaterial
+    // Create account nodes.
+    nodes.forEach(node => {
+        const score = node.risk;
+
+        const color = score === null
+            ? 0x9227b0
+            : score >= 0.5 ? 0xe53935 : 0x20a875;
+
+        const sphere = new THREE.Mesh(
+            new THREE.SphereGeometry(0.85, 20, 20),
+            new THREE.MeshStandardMaterial({
+                color,
+                emissive: color,
+                emissiveIntensity: 0.18
+            })
         );
 
-        node.position.copy(position);
+        sphere.position.copy(positions.get(node.id));
+        sphere.userData = { kind: "node", data: node };
 
-        networkScene.add(node);
+        graphGroup.add(sphere);
+        graphNodeObjects.push(sphere);
 
-        nodePositions.set(account.id, node.position);
+        // Larger invisible target for easier selection.
+        const hitArea = new THREE.Mesh(
+            new THREE.SphereGeometry(1.35, 12, 12),
+            new THREE.MeshBasicMaterial({
+                transparent: true,
+                opacity: 0,
+                depthWrite: false
+            })
+        );
+
+        hitArea.position.copy(positions.get(node.id));
+        hitArea.userData = { kind: "node", data: node };
+
+        graphGroup.add(hitArea);
+        graphNodeObjects.push(hitArea);
     });
 
+    // Create directed sender-to-receiver edges.
+    edges.forEach(edge => {
+        const start = positions.get(edge.source);
+        const end = positions.get(edge.target);
 
-    /* Transaction connections */
+        if (!start || !end) return;
 
-    const connectionMaterial = new THREE.LineBasicMaterial({
+        const direction = new THREE.Vector3().subVectors(end, start);
+        const distance = direction.length();
 
-        color: 0x299B70,
+        if (distance < 0.05) return;
 
-        transparent: true,
+        direction.normalize();
 
-        opacity: 0.55
+        const lineEnd = end.clone().addScaledVector(direction, -0.9);
 
+        const line = new THREE.Line(
+            new THREE.BufferGeometry().setFromPoints([start, lineEnd]),
+            new THREE.LineBasicMaterial({
+                color: 0x536b5d,
+                transparent: true,
+                opacity: 0.8
+            })
+        );
+
+        line.userData = { kind: "edge", data: edge };
+
+        graphGroup.add(line);
+        graphEdgeObjects.push(line);
+
+        const arrow = new THREE.Mesh(
+            new THREE.ConeGeometry(0.25, 0.65, 12),
+            new THREE.MeshBasicMaterial({ color: 0x263746 })
+        );
+
+        arrow.position.copy(lineEnd);
+        arrow.quaternion.setFromUnitVectors(
+            new THREE.Vector3(0, 1, 0),
+            direction
+        );
+
+        graphGroup.add(arrow);
     });
 
-    networkData.edges.forEach(edge => {
-        const source = nodePositions.get(edge.source);
-        const target = nodePositions.get(edge.target);
-        if (!source || !target) return;
+    // Center and fit the graph.
+    const box = new THREE.Box3().setFromObject(graphGroup);
+    const size = box.getSize(new THREE.Vector3());
+    const center = box.getCenter(new THREE.Vector3());
 
-        const geometry = new THREE.BufferGeometry().setFromPoints([
-            source,
-            target
-        ]);
-        networkScene.add(new THREE.Line(geometry, connectionMaterial));
-    });
+    graphGroup.position.sub(center);
 
+    graphCameraDistance = Math.max(size.x, size.y, 12) * 1.5 + 8;
+    graphCamera.position.set(0, 0, graphCameraDistance);
+    graphCamera.lookAt(0, 0, 0);
 
-    /* Mouse / touch rotation */
+    // Mouse selection.
+    const raycaster = new THREE.Raycaster();
+    raycaster.params.Line.threshold = 0.8;
+
+    const mouse = new THREE.Vector2();
+    const canvas = graphRenderer.domElement;
 
     let dragging = false;
-
+    let moved = false;
     let previousX = 0;
     let previousY = 0;
 
-    const canvas = networkRenderer.domElement;
-
-    canvas.style.touchAction = "none";
     canvas.style.cursor = "grab";
+    canvas.style.touchAction = "none";
 
     canvas.addEventListener("pointerdown", event => {
-
-        if (event.pointerType === "mouse" && event.button !== 0) {
-            return;
-        }
-
-        event.preventDefault();
-
         dragging = true;
-
+        moved = false;
         previousX = event.clientX;
         previousY = event.clientY;
-
-        canvas.style.cursor = "grabbing";
-
-        if (canvas.setPointerCapture) {
-            canvas.setPointerCapture(event.pointerId);
-        }
-
+        canvas.setPointerCapture(event.pointerId);
     });
-
-
-    function stopGraphDragging(event) {
-
-        dragging = false;
-
-        canvas.style.cursor = "grab";
-
-        if (
-            event &&
-            canvas.hasPointerCapture &&
-            canvas.hasPointerCapture(event.pointerId)
-        ) {
-            canvas.releasePointerCapture(event.pointerId);
-        }
-
-    }
-
-
-    canvas.addEventListener("pointerup", stopGraphDragging);
-    canvas.addEventListener("pointercancel", stopGraphDragging);
-
-    canvas.addEventListener("lostpointercapture", () => {
-
-        dragging = false;
-
-        canvas.style.cursor = "grab";
-
-    });
-
 
     canvas.addEventListener("pointermove", event => {
-
         if (!dragging) return;
-
-        event.preventDefault();
 
         const dx = event.clientX - previousX;
         const dy = event.clientY - previousY;
 
-        networkScene.rotation.y += dx * 0.006;
-        networkScene.rotation.x += dy * 0.006;
+        if (Math.abs(dx) + Math.abs(dy) > 3) moved = true;
+
+        if (moved) {
+            graphGroup.rotation.y += dx * 0.004;
+            graphGroup.rotation.x += dy * 0.003;
+        }
 
         previousX = event.clientX;
         previousY = event.clientY;
-
     });
 
+    canvas.addEventListener("pointerup", event => {
+        dragging = false;
 
-    /* Zoom */
+        if (moved) return;
 
-    canvas.addEventListener("wheel", event => {
+        const rect = canvas.getBoundingClientRect();
 
-        event.preventDefault();
+        mouse.x = ((event.clientX - rect.left) / rect.width) * 2 - 1;
+        mouse.y = -((event.clientY - rect.top) / rect.height) * 2 + 1;
 
-        networkCamera.position.z += event.deltaY * 0.015;
+        raycaster.setFromCamera(mouse, graphCamera);
 
-        networkCamera.position.z = THREE.MathUtils.clamp(
-            networkCamera.position.z,
-            8,
-            30
-        );
+        const nodeHits = raycaster.intersectObjects(graphNodeObjects);
 
-    }, { passive: false });
-
-
-    /* Animation */
-
-    networkInitialized = true;
-
-    function animateNetwork() {
-
-        networkAnimationId = requestAnimationFrame(
-            animateNetwork
-        );
-
-        if (!dragging) {
-
-            networkScene.rotation.y += 0.0015;
-
-            networkScene.rotation.x += 0.0008;
-
+        if (nodeHits.length) {
+            showNodeDetails(nodeHits[0].object.userData.data);
+            return;
         }
 
-        networkRenderer.render(
-            networkScene,
-            networkCamera
-        );
+        const edgeHits = raycaster.intersectObjects(graphEdgeObjects);
 
+        if (edgeHits.length) {
+            showEdgeDetails(edgeHits[0].object.userData.data);
+        }
+    });
+
+    canvas.addEventListener("pointercancel", () => {
+        dragging = false;
+    });
+
+    // Zoom.
+    canvas.addEventListener("wheel", event => {
+        event.preventDefault();
+
+        graphCamera.position.z = Math.max(
+            graphCameraDistance * 0.5,
+            Math.min(
+                graphCameraDistance * 2,
+                graphCamera.position.z + event.deltaY * 0.025
+            )
+        );
+    }, { passive: false });
+
+    // Reset view button.
+    $("resetGraph").onclick = () => {
+        graphGroup.rotation.set(0, 0, 0);
+        graphCamera.position.set(0, 0, graphCameraDistance);
+        graphCamera.lookAt(0, 0, 0);
+
+        text("nodeDetails", "Select an account node.");
+        text("edgeDetails", "Select a transaction connection.");
+    };
+
+    container.style.position = "relative";
+
+    function animate() {
+        graphAnimation = requestAnimationFrame(animate);
+
+        if (graphRenderer && graphScene && graphCamera) {
+            graphRenderer.render(graphScene, graphCamera);
+        }
     }
 
-    animateNetwork();
+    animate();
 
-    console.log("SUCCESS: 3D network rendered.");
-    console.log("Three.js:", typeof THREE);
-    console.log(
-        "Graph dimensions:",
-        container.clientWidth,
-        container.clientHeight
+    text(
+        "graphStatus",
+        `DISPLAYING ${nodes.length} ACCOUNTS AND ${edges.length} TRANSACTIONS`
     );
-    console.log("Renderer:", networkRenderer);
-    console.log("Scene children:", networkScene.children.length);
-
 }
 
+/* =========================================
+   GRAPH RESIZE
+========================================= */
 
-/* ============================================================
-   11. GRAPH RESIZING
-============================================================ */
+function resizeGraph() {
+    if (!graphRenderer || !graphCamera) return;
 
-function resizeNetwork() {
-
-    const container = document.getElementById("network3D");
-
-    if (!container || !networkRenderer || !networkCamera) {
-        return;
-    }
-
+    const container = $("network3D");
     const width = container.clientWidth;
     const height = container.clientHeight;
 
     if (!width || !height) return;
 
-    networkCamera.aspect = width / height;
-
-    networkCamera.updateProjectionMatrix();
-
-    networkRenderer.setSize(width, height);
-
+    graphCamera.aspect = width / height;
+    graphCamera.updateProjectionMatrix();
+    graphRenderer.setSize(width, height);
 }
 
+window.addEventListener("resize", resizeGraph);
 
-function resizeThreeScenes() {
+/* =========================================
+   CSV UPLOAD
+========================================= */
 
-    resizeNetwork();
+$("csvFile").addEventListener("change", event => {
+    text(
+        "selectedFileName",
+        event.target.files[0]?.name || "No file selected"
+    );
+});
 
-    if (heroRenderer && heroCamera) {
+$("csvUploadForm").addEventListener("submit", async event => {
+    event.preventDefault();
 
-        const container = document.getElementById("hero3D");
+    const file = $("csvFile").files[0];
 
-        if (!container) return;
-
-        const width = container.clientWidth;
-        const height = container.clientHeight;
-
-        if (width && height) {
-
-            heroCamera.aspect = width / height;
-
-            heroCamera.updateProjectionMatrix();
-
-            heroRenderer.setSize(width, height);
-
-        }
-
+    if (!file) {
+        status("Please select a CSV file.", true);
+        return;
     }
 
-}
+    const button = $("uploadButton");
+    button.disabled = true;
+    button.textContent = "Analyzing transactions...";
 
-window.addEventListener("resize", resizeThreeScenes);
-
-
-/* ============================================================
-   12. BACKEND HEALTH CHECK
-============================================================ */
-
-async function checkBackend() {
-
-    const statusText = document.getElementById("backendStatus");
-
-    const statusDot = document.getElementById("backendDot");
-
-    if (!statusText || !statusDot) return;
+    status("Uploading transaction data...");
 
     try {
+        const form = new FormData();
+        form.append("file", file);
 
-        const response = await fetch(`${API_URL}/health`);
+        const result = await post("/predict-csv", form);
 
-        if (!response.ok) {
-            throw new Error("Backend unavailable");
-        }
+        render(result);
 
-        statusText.textContent = "Backend connected";
-
-        statusDot.style.background = "#36C58B";
-
+        status("Analysis completed successfully.", false, true);
     } catch (error) {
-
-        statusText.textContent = "Backend unavailable";
-
-        statusDot.style.background = "#E35D6A";
-
+        console.error(error);
+        status(error.message || "Analysis failed.", true);
+    } finally {
+        button.disabled = false;
+        button.textContent = "Run fraud analysis →";
     }
+});
 
+/* =========================================
+   UPLOAD STATUS
+========================================= */
+
+function status(message, error = false, success = false) {
+    const element = $("csvUploadStatus");
+    if (!element) return;
+
+    element.textContent = message;
+
+    element.className = "upload-status" +
+        (error ? " error" : success ? " success" : "");
 }
 
-/* ============================================================
-   13. LIVE FRAUD DETECTION
-============================================================ */
+/* =========================================
+   CSV EXPORT
+========================================= */
 
-const predictionForm = document.getElementById("predictionForm");
-
-if (predictionForm) {
-
-    predictionForm.addEventListener("submit", async event => {
-
-        event.preventDefault();
-
-        const button = predictionForm.querySelector(
-            'button[type="submit"]'
-        );
-
-        const resultBox = document.getElementById(
-            "predictionResult"
-        );
-
-        const formData = new FormData(predictionForm);
-
-        const features = [
-            "value",
-            "time",
-            "amount_log",
-            "amount_deviation",
-            "sender_transaction_count",
-            "receiver_transaction_count",
-            "sender_total_amount",
-            "receiver_total_amount"
-        ];
-
-        const payload = {};
-
-        for (const feature of features) {
-
-            const rawValue = formData.get(feature);
-
-            if (rawValue === null || rawValue.trim() === "") {
-
-                resultBox.textContent =
-                    "Please complete all eight fields.";
-
-                return;
-
-            }
-
-            const number = Number(rawValue);
-
-            if (!Number.isFinite(number)) {
-
-                resultBox.textContent =
-                    "Please enter valid numerical values.";
-
-                return;
-
-            }
-
-            payload[feature] = number;
-
-        }
-
-        button.disabled = true;
-
-        button.textContent = "ANALYZING...";
-
-        resultBox.textContent = "Analyzing transaction...";
-
-        try {
-
-            const response = await fetch(
-                `${API_URL}/predict`,
-                {
-                    method: "POST",
-
-                    headers: {
-                        "Content-Type": "application/json"
-                    },
-
-                    body: JSON.stringify(payload)
-                }
-            );
-
-            const data = await response.json();
-
-            if (!response.ok) {
-                throw new Error(
-                    data.detail || "Prediction failed"
-                );
-            }
-
-            displayPredictionResult(data);
-
-        } catch (error) {
-
-            resultBox.innerHTML = `
-                <h3>Prediction Failed</h3>
-                <p>${escapeHTML(error.message)}</p>
-            `;
-
-        } finally {
-
-            button.disabled = false;
-
-            button.textContent = "ANALYZE TRANSACTION ->";
-
-        }
-
-    });
-
-}
-
-
-/* ============================================================
-   14. PREDICTION RESULT
-============================================================ */
-
-function displayPredictionResult(data) {
-
-    const resultBox = document.getElementById(
-        "predictionResult"
-    );
-
-    if (!resultBox) return;
-
-    const probability = Number(
-        data.fraud_probability ??
-        data.probability ??
-        data.risk_score
-    );
-
-    const prediction =
-        data.is_fraud ??
-        data.fraud ??
-        data.prediction;
-    const threshold = Number(data.threshold);
-
-    if (!Number.isFinite(probability)) {
-
-        resultBox.textContent = JSON.stringify(data);
-
+$("downloadResults").addEventListener("click", () => {
+    if (!downloadRows.length) {
+        status("There are no results to download.", true);
         return;
-
     }
 
-    const percentage = probability <= 1
-        ? probability * 100
-        : probability;
+    const columns = [
+        ...new Set(downloadRows.flatMap(row => Object.keys(row)))
+    ];
 
-    const fraud =
-        prediction === true ||
-        prediction === 1 ||
-        prediction === "fraud" ||
-        prediction === "Fraud" ||
-        (
-            prediction === undefined &&
-            Number.isFinite(threshold) &&
-            probability >= threshold
-        );
+    const csv = [
+        columns.map(c => `"${String(c).replaceAll('"', '""')}"`).join(","),
+        ...downloadRows.map(row =>
+            columns.map(column =>
+                `"${String(row[column] ?? "").replaceAll('"', '""')}"`
+            ).join(",")
+        )
+    ].join("\r\n");
 
-    resultBox.innerHTML = `
-        <div style="padding:25px;text-align:center;">
-
-            <h2 style="color:${fraud ? "#D94B5B" : "#07966A"}">
-                ${fraud ? "Suspicious Transaction" : "Lower Risk Transaction"}
-            </h2>
-
-            <h1 style="font-size:42px;">
-                ${percentage.toFixed(2)}%
-            </h1>
-
-            <p>Model fraud probability</p>
-
-        </div>
-    `;
-
-}
-
-
-/* ============================================================
-   15. HTML ESCAPING
-============================================================ */
-
-function escapeHTML(value) {
-
-    return String(value).replace(/[&<>"']/g, character => {
-
-        const entities = {
-            "&": "&amp;",
-            "<": "&lt;",
-            ">": "&gt;",
-            '"': "&quot;",
-            "'": "&#39;"
-        };
-
-        return entities[character];
-
+    const blob = new Blob(["\uFEFF" + csv], {
+        type: "text/csv;charset=utf-8;"
     });
 
+    const url = URL.createObjectURL(blob);
+    const anchor = document.createElement("a");
+
+    anchor.href = url;
+    anchor.download = "FinGraph_transaction_assessment.csv";
+
+    document.body.appendChild(anchor);
+    anchor.click();
+    anchor.remove();
+
+    URL.revokeObjectURL(url);
+});
+
+/* =========================================
+   INITIALIZATION
+========================================= */
+
+function init() {
+    navigateTo("overview");
 }
 
-
-/* ============================================================
-   16. INITIALIZE DASHBOARD
-============================================================ */
-
-document.addEventListener("DOMContentLoaded", () => {
-
-    initializeHero3D();
-
-    checkBackend();
-    setInterval(checkBackend, 15000);
-    loadDashboardSummary();
-
-    const initialPage = window.location.hash.replace("#", "");
-
-    if (initialPage && document.getElementById(initialPage)) {
-
-        navigateTo(initialPage);
-
-    } else {
-
-        navigateTo("overview");
-
-    }
-
-    console.log(
-        "%c FinGraph Intelligence Ready ",
-        "background:#07966A;color:white;padding:10px;font-weight:bold;"
-    );
-
-});
-/* ============================================================
-   17. CSV BULK FRAUD DETECTION
-============================================================ */
-
-document.addEventListener("DOMContentLoaded", () => {
-
-    const csvForm = document.getElementById("csvUploadForm");
-
-    if (!csvForm) return;
-
-    csvForm.addEventListener("submit", async (event) => {
-
-        event.preventDefault();
-
-        const fileInput = document.getElementById("csvFile");
-        const statusBox = document.getElementById("csvUploadStatus");
-        const resultsBox = document.getElementById("csvResults");
-
-        const file = fileInput.files[0];
-
-        resultsBox.innerHTML = "";
-
-        if (!file) {
-            statusBox.textContent = "Please select a CSV file.";
-            return;
-        }
-
-        if (!file.name.toLowerCase().endsWith(".csv")) {
-            statusBox.textContent = "Only CSV files are supported.";
-            return;
-        }
-
-        const formData = new FormData();
-        formData.append("file", file);
-
-        const submitButton = csvForm.querySelector(
-            "button[type='submit']"
-        );
-
-        submitButton.disabled = true;
-        submitButton.textContent = "ANALYZING CSV...";
-
-        statusBox.textContent =
-            "Uploading and analyzing transactions...";
-
-        try {
-
-            const response = await fetch(
-                `${API_URL}/predict-csv`,
-                {
-                    method: "POST",
-                    body: formData
-                }
-            );
-
-            const data = await response.json();
-
-            if (!response.ok) {
-                throw new Error(
-                    data.detail || "CSV analysis failed."
-                );
-            }
-
-            statusBox.textContent =
-                `Successfully analyzed: ${data.filename}`;
-
-            const results = data.results || [];
-
-            resultsBox.innerHTML = `
-                <div class="csv-results-heading">
-                    <div>
-                        <h3>Analysis Overview</h3>
-                        <p>
-                            Fraud detection results for
-                            ${escapeHTML(data.filename)}
-                        </p>
-                    </div>
-                    <span class="csv-complete-badge">
-                        Analysis Complete
-                    </span>
-                </div>
-
-                <div class="csv-summary-grid">
-
-                    <div class="csv-stat-card">
-                        <span>Total Transactions</span>
-                        <strong>
-                            ${Number(data.total_transactions)}
-                        </strong>
-                    </div>
-
-                    <div class="csv-stat-card suspicious">
-                        <span>Suspicious Transactions</span>
-                        <strong>
-                            ${Number(data.suspicious_transactions)}
-                        </strong>
-                    </div>
-
-                    <div class="csv-stat-card legitimate">
-                        <span>Legitimate Transactions</span>
-                        <strong>
-                            ${Number(data.lower_risk_transactions)}
-                        </strong>
-                    </div>
-
-                </div>
-
-                <div class="csv-table-section">
-
-                    <div class="csv-table-heading">
-                        <h3>Transaction Results</h3>
-                        <span>
-                            ${results.length} records analyzed
-                        </span>
-                    </div>
-
-                    <div class="csv-table-wrap">
-
-                        <table class="csv-results-table">
-
-                            <thead>
-                                <tr>
-                                    <th>#</th>
-                                    <th>Fraud Probability</th>
-                                    <th>Classification</th>
-                                    <th>Risk Level</th>
-                                </tr>
-                            </thead>
-
-                            <tbody>
-                                ${results.map((item, index) => {
-
-                                    const probability =
-                                        Number(item.fraud_probability) * 100;
-
-                                    const fraud =
-                                        item.classification === "FRAUD";
-
-                                    return `
-                                        <tr>
-                                            <td>${index + 1}</td>
-
-                                            <td>
-                                                <div class="csv-probability">
-                                                    <strong>
-                                                        ${probability.toFixed(2)}%
-                                                    </strong>
-
-                                                    <div class="csv-progress">
-                                                        <span style="width:${Math.min(100, Math.max(0, probability))}%"></span>
-                                                    </div>
-                                                </div>
-                                            </td>
-
-                                            <td>
-                                                <span class="csv-status ${fraud ? "fraud" : "legitimate"}">
-                                                    ${escapeHTML(item.classification || "N/A")}
-                                                </span>
-                                            </td>
-
-                                            <td>
-                                                <span class="csv-risk ${fraud ? "high" : "low"}">
-                                                    ${escapeHTML(item.risk_level || "N/A")}
-                                                </span>
-                                            </td>
-                                        </tr>
-                                    `;
-                                }).join("")}
-                            </tbody>
-
-                        </table>
-
-                    </div>
-
-                </div>
-            `;
-
-        } catch (error) {
-
-            statusBox.textContent =
-                `Error: ${error.message}`;
-
-        } finally {
-
-            submitButton.disabled = false;
-            submitButton.textContent = "UPLOAD & ANALYZE CSV";
-
-        }
-
-    });
-
-});
+init();

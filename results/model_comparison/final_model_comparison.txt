@@ -1,0 +1,10 @@
+FINAL MODEL PERFORMANCE COMPARISON
+================================================================================
+
+Transaction-level models and account-level models represent different prediction tasks.
+Their metrics should not be interpreted as a direct performance ranking.
+
+               Model Prediction_Level  Accuracy  Precision   Recall  F1_Score  ROC_AUC   PR_AUC  Test_Samples
+Centralized Temporal      Transaction  0.842773   0.693109 0.381562  0.492176 0.799524 0.613345       11353.0
+    XGBoost Temporal      Transaction  0.759535   0.438902 0.733569  0.549207 0.823390 0.696967       11353.0
+ Federated GraphSAGE          Account  0.750417   0.127004 0.720280  0.215933 0.822497      NaN           NaN

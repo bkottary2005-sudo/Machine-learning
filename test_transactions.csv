@@ -1,0 +1,3 @@
+value,time,amount_log,amount_deviation,sender_transaction_count,receiver_transaction_count,sender_total_amount,receiver_total_amount
+5000,120,8.52,2.5,15,10,25000,18000
+1000,240,6.90,0.5,5,8,5000,7000

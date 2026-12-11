@@ -1,5 +1,5 @@
-from data_quality import analyze_data_quality
-from data_loader import load_dataset
+from data_processing.data_quality import analyze_data_quality
+from data_processing.data_loader import load_dataset
 
 
 if __name__ == "__main__":
